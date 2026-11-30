@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -111,4 +112,21 @@ func (c *controller) finishJob(ctx context.Context, logger *zap.Logger, key, rep
 	if err := c.setJobStatus(context.WithoutCancel(ctx), key, final); err != nil {
 		logger.Warn("Failed to write final job status", zap.Stringer("state", final.State), zap.Error(err))
 	}
+}
+
+var errStaleJob = errors.New("job has no live worker")
+
+// pollJobStatus reads the job status at key for a poll. A missing status is a user error, and a stale RUNNING status is an error.
+func (c *controller) pollJobStatus(ctx context.Context, key string) (entity.JobStatus, error) {
+	status, err := c.jobStorage.Get(ctx, key)
+	if storage.IsNotFound(err) {
+		return entity.JobStatus{}, tangoerrors.NewUser(err)
+	}
+	if err != nil {
+		return entity.JobStatus{}, fmt.Errorf("read job status: %w", err)
+	}
+	if c.isJobStale(status) {
+		return status, errStaleJob
+	}
+	return status, nil
 }
