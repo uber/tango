@@ -20,7 +20,7 @@ Today, each Tango RPC holds the connection open until the full target graph or c
 7. The job timeout is the `service.job_timeout` config, with a default of 20 minutes. The deadline of the submit request does not set the job timeout, because the submit RPC returns at once and the job runs much longer.
 8. A running job renews its status once per heartbeat interval. The interval is the `service.job_heartbeat_interval` config, with a default of 5 seconds. A `RUNNING` status that has not changed for 3 intervals has no live worker. The limit of 3 intervals lets a live job miss one heartbeat when its storage writes are slow, because each write can take up to one interval. Poll returns an error for such a job, and a new submit starts a new job. This releases a job whose process stopped or crashed, and Tango needs no shutdown hook for it.
 9. One goroutine writes the status of a job after the submit. It writes the heartbeats and the final status, so a late heartbeat cannot overwrite `COMPLETED` or `FAILED`.
-10. A changed-targets job runs one target-graph job for each revision. Each graph job has the token that `SubmitTargetGraphJob` computes for that revision. So a changed-targets job shares a graph job with a direct target-graph submit, or with another changed-targets job for the same revision. The changed-targets job submits each graph job. Then it polls the graph job once per heartbeat interval until the graph job completes. If a graph job fails or has no live worker, the changed-targets job fails. It does not submit the graph job again. The other graph job continues, because other callers can wait on it. The poll RPC reports only the state of the changed-targets job. Changed-targets tokens and graph tokens are keys in the same job status store, so Tango deduplicates work at two levels. Identical changed-targets requests share one changed-targets job. Different changed-targets requests that have a revision in common share one graph job.
+10. A changed-targets job runs one target-graph job for each revision. Each graph job has the token that `SubmitTargetGraphJob` computes for that revision. So a changed-targets job shares a graph job with a direct target-graph submit, or with another changed-targets job for the same revision. The changed-targets job submits each graph job. Then it polls the graph job with backoff until the graph job completes. If a graph job has no live worker, the changed-targets job submits it again. If a graph job fails, the changed-targets job fails. The other graph job continues, because other callers can wait on it. The poll RPC reports only the state of the changed-targets job. Changed-targets tokens and graph tokens are keys in the same job status store, so Tango deduplicates work at two levels. Identical changed-targets requests share one changed-targets job. Different changed-targets requests that have a revision in common share one graph job.
 
 ## Wire contract
 
@@ -80,7 +80,7 @@ service Tango {
 | `COMPLETED` | The result is available. | Full result in the same message |
 | `FAILED` | The computation failed. | `TangoError` with the classified error code |
 
-A changed-targets job stays `RUNNING` while its graph jobs run. It becomes `FAILED` if one of its graph jobs fails or has no live worker.
+A changed-targets job stays `RUNNING` while its graph jobs run. It becomes `FAILED` if one of its graph jobs fails.
 
 ```
                   submit
@@ -170,7 +170,7 @@ func computeChangedTargets(request):
       return key
   for each revision, in parallel:
     graphToken = submitTargetGraph(revision of request)
-    graph = pollTargetGraph(graphToken) every interval until COMPLETED  # FAILED or an error fails the job
+    graph = pollTargetGraph(graphToken) with backoff until COMPLETED  # resubmits a stale graph job; FAILED or another error fails the job
   result = compare(graphs)
   return writeResultCache(request, result)
 
