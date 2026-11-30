@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"errors"
 	"time"
 
 	tangoerrors "github.com/uber/tango/core/errors"
@@ -47,4 +48,19 @@ type JobStatus struct {
 	RepositoryID string
 	// ResultKey is the storage key of the result. Set only when State is COMPLETED.
 	ResultKey string
+}
+
+// Err returns ErrorMessage as an error classified by ErrorCode.
+func (s JobStatus) Err() error {
+	err := errors.New(s.ErrorMessage)
+	switch s.ErrorCode {
+	case tangoerrors.ErrorUser:
+		return tangoerrors.NewUser(err)
+	case tangoerrors.ErrorInfraRetryable:
+		return tangoerrors.NewInfraRetryable(err)
+	case tangoerrors.ErrorCancelled:
+		return tangoerrors.NewCancelled(err)
+	default:
+		return tangoerrors.NewInfra(err)
+	}
 }
