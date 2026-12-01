@@ -24,7 +24,6 @@ go_library(
 
 go_binary(
     name = "example",
-    data = [":config"],
     embed = [":example_lib"],
     visibility = ["//visibility:public"],
 )
