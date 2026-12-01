@@ -16,11 +16,12 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/uber/tango/config"
@@ -39,13 +40,27 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	configPath := flag.String("config", "", "path to the Tango YAML configuration file (required)")
+	flag.Parse()
+
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected arguments: %s\n", strings.Join(flag.Args(), " "))
+		flag.Usage()
+		os.Exit(2)
+	}
+	if strings.TrimSpace(*configPath) == "" {
+		fmt.Fprintln(os.Stderr, "-config is required")
+		flag.Usage()
+		os.Exit(2)
+	}
+
+	if err := run(*configPath); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(configPath string) error {
 	logger, err := zap.NewDevelopment()
 	if err != nil {
 		return fmt.Errorf("init logger: %w", err)
@@ -58,8 +73,7 @@ func run() error {
 	appCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
-	configFilePath := filepath.Join("example", "tango-config.yaml")
-	cfg, err := config.Parse(configFilePath)
+	cfg, err := config.Parse(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to parse config: %w", err)
 	}
