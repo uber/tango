@@ -506,13 +506,9 @@ service:
 		}
 	}
 	assert.Equal(t, int64(1), applicable)
-	var fullQueryDurations int
 	for _, h := range scope.Snapshot().Histograms() {
-		if h.Name() == "orchestrator.get_target_graph.itg_compute_duration" && h.Tags()["result"] == "full_query" {
-			fullQueryDurations++
-		}
+		assert.NotEqual(t, "orchestrator.get_target_graph.itg_compute_duration", h.Name(), "declined attempts must not record ITG duration")
 	}
-	assert.Equal(t, 1, fullQueryDurations)
 
 	// The full-query result is seeded in the background as the ITG base graph.
 	require.Eventually(t, func() bool {

@@ -25,11 +25,8 @@ const (
 	// graph was attempted: the repository enables it and the request is eligible.
 	_metricITGApplicable = "itg_applicable"
 
-	// _metricITGComputeDuration is how long the incremental attempt took,
-	// tagged result=success, or result=full_query when the full query ran instead.
+	// _metricITGComputeDuration is how long the incremental path took when it
+	// served the request. Declined attempts are not recorded: the full query that
+	// follows is measured by the regular compute step.
 	_metricITGComputeDuration = "itg_compute_duration"
-
-	// _resultFullQuery is the result tag value for an ITG attempt that did not
-	// produce a graph.
-	_resultFullQuery = "full_query"
 )

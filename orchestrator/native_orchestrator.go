@@ -336,13 +336,6 @@ func (b *nativeOrchestrator) tryITG(
 	result, err := provider.GetResult(ctx, itg.GetResultRequest{BaseSha: build.BaseSha, Remote: build.Remote})
 	elapsed := time.Since(start)
 
-	outcome := metrics.ResultSuccess
-	if err != nil {
-		outcome = _resultFullQuery
-	}
-	e.Tagged(map[string]string{metrics.TagResult: outcome}).
-		DurationHistogram(_opGetTargetGraph, _metricITGComputeDuration, metrics.SlowDurationBuckets).
-		RecordDuration(elapsed)
 	if err != nil {
 		// ITG is best-effort: log why it declined and fall back to the full query.
 		logger.Warn("GetTargetGraph: Incremental target graph failed, using full query",
@@ -352,6 +345,8 @@ func (b *nativeOrchestrator) tryITG(
 		return targethasher.Result{}, false
 	}
 
+	e.DurationHistogram(_opGetTargetGraph, _metricITGComputeDuration, metrics.SlowDurationBuckets).
+		RecordDuration(elapsed)
 	logger.Info("GetTargetGraph: Served by incremental target graph",
 		zap.Int("target_count", len(result.Targets)),
 		zap.Duration("duration", elapsed),
