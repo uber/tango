@@ -273,7 +273,21 @@ func (b *nativeOrchestrator) computeResult(
 
 	var itgProvider itg.Provider
 	if useITG {
-		itgProvider = b.newITGProvider(logger, ws.Path(), gitModule, bazelClient, repoCfg)
+		// ITG is an optimization, so a provider that cannot be built is never
+		// a request failure.
+		provider, err := itg.New(itg.Params{
+			Git:              gitModule,
+			Bazel:            bazelClient,
+			Cache:            cache.NewStorageCache(b.storage),
+			CacheNamespace:   repoCfg.RepositoryID,
+			WorkspacePath:    ws.Path(),
+			RepositoryConfig: repoCfg,
+		})
+		if err != nil {
+			logger.Warn("GetTargetGraph: Failed to create ITG provider, using full query", zap.Error(err))
+		} else {
+			itgProvider = provider
+		}
 	}
 	if itgProvider != nil {
 		if result, ok := b.tryITG(ctx, logger, e, itgProvider, build); ok {
@@ -307,30 +321,6 @@ func (b *nativeOrchestrator) computeResult(
 	return result, itgProvider, nil
 }
 
-// newITGProvider returns an ITG provider for the workspace, or nil when it
-// cannot be built. ITG is an optimization, so that is never a request failure.
-func (b *nativeOrchestrator) newITGProvider(
-	logger *zap.Logger,
-	workspacePath string,
-	gitModule git.Interface,
-	bazelClient bazel.Bazel,
-	repoCfg config.RepositoryConfig,
-) itg.Provider {
-	provider, err := itg.New(itg.Params{
-		Git:              gitModule,
-		Bazel:            bazelClient,
-		Cache:            cache.NewStorageCache(b.storage),
-		CacheNamespace:   repoCfg.RepositoryID,
-		WorkspacePath:    workspacePath,
-		RepositoryConfig: repoCfg,
-	})
-	if err != nil {
-		logger.Warn("GetTargetGraph: Failed to create ITG provider, using full query", zap.Error(err))
-		return nil
-	}
-	return provider
-}
-
 // tryITG attempts the incremental path and records its outcome. It reports
 // false when the incremental path does not apply to this request, which is an
 // expected outcome (for example a cold cache), not an error.
@@ -354,6 +344,11 @@ func (b *nativeOrchestrator) tryITG(
 		DurationHistogram(_opGetTargetGraph, _metricITGComputeDuration, metrics.SlowDurationBuckets).
 		RecordDuration(elapsed)
 	if err != nil {
+		// ITG is best-effort: log why it declined and fall back to the full query.
+		logger.Warn("GetTargetGraph: Incremental target graph failed, using full query",
+			zap.Duration("duration", elapsed),
+			zap.Error(err),
+		)
 		return targethasher.Result{}, false
 	}
 
