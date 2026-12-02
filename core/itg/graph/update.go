@@ -185,7 +185,7 @@ func computeAvailableHashes(
 	excludedRegex []*regexp.Regexp,
 ) error {
 	for name, target := range targets {
-		if isExcludedTarget(name, excludedRegex) {
+		if targethasher.IsExcluded(name, excludedRegex) {
 			target.Hash = []byte{}
 			target.HashWithoutDeps = []byte{}
 			continue
@@ -240,7 +240,7 @@ func (g *OptimizedGraph) computeHashes(ctx context.Context, id int, excludedRege
 		return target.Hash, nil
 	}
 
-	if isExcludedTarget(g.TargetIDToString[id], excludedRegex) {
+	if targethasher.IsExcluded(g.TargetIDToString[id], excludedRegex) {
 		target.Hash = []byte{}
 		target.HashWithoutDeps = []byte{}
 		return target.Hash, nil
@@ -286,13 +286,4 @@ func (g *OptimizedGraph) computeHashes(ctx context.Context, id int, excludedRege
 		target.Hash = hash
 	}
 	return hash, nil
-}
-
-func isExcludedTarget(name string, excludedRegex []*regexp.Regexp) bool {
-	for _, re := range excludedRegex {
-		if re.MatchString(name) {
-			return true
-		}
-	}
-	return false
 }

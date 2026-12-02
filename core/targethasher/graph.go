@@ -450,7 +450,7 @@ func shouldCollapseToBzlmodRepo(target *Target, repo string, fullHashRepos set.S
 	if target.Hash != nil {
 		return false
 	}
-	if isExcluded(target.Name, excludedRegex) {
+	if IsExcluded(target.Name, excludedRegex) {
 		return false
 	}
 	return true
@@ -738,7 +738,7 @@ func HashRecursively(ctx context.Context, p HashParam) ([]byte, error) {
 				target = t
 			} else {
 				// allows @... targets to be excluded even if //external:... doesn't exist.
-				if isExcluded(p.TargetName, p.ExcludedRegex) {
+				if IsExcluded(p.TargetName, p.ExcludedRegex) {
 					p.Targets[p.TargetName] = &Target{
 						Name:            p.TargetName,
 						RuleType:        ExternalRuleType,
@@ -798,7 +798,7 @@ func HashRecursively(ctx context.Context, p HashParam) ([]byte, error) {
 	}
 
 	// excluded, return empty hash.
-	if isExcluded(p.TargetName, p.ExcludedRegex) {
+	if IsExcluded(p.TargetName, p.ExcludedRegex) {
 		p.Targets[p.TargetName].Hash = []byte{}
 		p.Targets[p.TargetName].HashWithoutDeps = []byte{}
 		return []byte{}, nil
@@ -908,7 +908,8 @@ func isExternalTarget(targetName string) bool {
 	return strings.HasPrefix(targetName, externalWorkspaceFilePrefix)
 }
 
-func isExcluded(targetName string, excludedRegex []*regexp.Regexp) bool {
+// IsExcluded reports whether targetName matches any of the excludedRegex patterns.
+func IsExcluded(targetName string, excludedRegex []*regexp.Regexp) bool {
 	for _, re := range excludedRegex {
 		if re.MatchString(targetName) {
 			return true
