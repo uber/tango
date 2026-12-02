@@ -42,6 +42,7 @@ type fakeCache struct {
 	floorKeyErr error
 	getGraph    *graph.OptimizedGraph
 	getErr      error
+	getPanic    any
 	putKey      cache.Key
 	putGraph    *graph.OptimizedGraph
 	putErr      error
@@ -52,6 +53,9 @@ func (f *fakeCache) FloorKey(context.Context, string, int64) (cache.Key, error) 
 }
 
 func (f *fakeCache) Get(context.Context, cache.Key) (*graph.OptimizedGraph, error) {
+	if f.getPanic != nil {
+		panic(f.getPanic)
+	}
 	return f.getGraph, f.getErr
 }
 
@@ -222,22 +226,72 @@ func TestGetGraph_RequiresFullQuery(t *testing.T) {
 	}
 }
 
-func TestGetGraph_FetchesMissingBaseSha(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	g := gitmock.NewMockInterface(ctrl)
-	g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("", errors.New("unknown revision"))
-	g.EXPECT().Fetch(gomock.Any(), "remote", "basesha").Return(nil)
-	g.EXPECT().GetCommitTimeSecond(gomock.Any(), "basesha").Return(int64(1000), nil)
+func TestCommitTimeSecond(t *testing.T) {
+	errBoom := errors.New("boom")
+	tests := []struct {
+		name    string
+		setup   func(g *gitmock.MockInterface)
+		want    int64
+		wantErr bool
+	}{
+		{
+			name: "commit already in the workspace is not fetched",
+			setup: func(g *gitmock.MockInterface) {
+				g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("basesha", nil)
+				g.EXPECT().GetCommitTimeSecond(gomock.Any(), "basesha").Return(int64(1000), nil)
+			},
+			want: 1000,
+		},
+		{
+			name: "missing commit is fetched before reading its time",
+			setup: func(g *gitmock.MockInterface) {
+				g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("", errBoom)
+				g.EXPECT().Fetch(gomock.Any(), "remote", "basesha").Return(nil)
+				g.EXPECT().GetCommitTimeSecond(gomock.Any(), "basesha").Return(int64(2000), nil)
+			},
+			want: 2000,
+		},
+		{
+			name: "fetch failure",
+			setup: func(g *gitmock.MockInterface) {
+				g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("", errBoom)
+				g.EXPECT().Fetch(gomock.Any(), "remote", "basesha").Return(errBoom)
+			},
+			wantErr: true,
+		},
+		{
+			name: "commit time failure",
+			setup: func(g *gitmock.MockInterface) {
+				g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("basesha", nil)
+				g.EXPECT().GetCommitTimeSecond(gomock.Any(), "basesha").Return(int64(0), errBoom)
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gitmock.NewMockInterface(gomock.NewController(t))
+			tt.setup(g)
+			p := &provider{git: g}
+			got, err := p.commitTimeSecond(context.Background(), "remote", "basesha")
+			if tt.wantErr {
+				require.ErrorIs(t, err, errBoom)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
 
-	p, err := New(Params{
-		Git:           g,
-		Bazel:         bazelmock.NewMockBazel(ctrl),
-		Cache:         &fakeCache{}, // cold: only the fetch is under test
-		WorkspacePath: t.TempDir(),
-	})
-	require.NoError(t, err)
-	_, err = p.GetResult(context.Background(), GetResultRequest{BaseSha: "basesha", Remote: "remote"})
+func TestGetGraph_CachePanicBecomesError(t *testing.T) {
+	h := newHarness(t, config.RepositoryConfig{})
+	h.cache.getPanic = "boom"
+	h.expectDiff()
+	h.git.EXPECT().FileHashes(gomock.Any(), "HEAD").Return(nil, nil)
+	got, err := h.getGraph()
 	require.Error(t, err)
+	assert.Nil(t, got)
 }
 
 func TestGetGraph_NoChangesReturnsCachedGraph(t *testing.T) {

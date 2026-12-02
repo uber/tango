@@ -293,6 +293,14 @@ func (p *provider) loadCache(ctx context.Context, key cache.Key) func() (*graph.
 	}
 	ch := make(chan loaded, 1)
 	go func() {
+		// ITG is best-effort, and a panic here would crash the process because
+		// no caller can recover it. Report it as an error so the orchestrator
+		// falls back to the full query.
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- loaded{err: fmt.Errorf("panic loading cached graph: %v", r)}
+			}
+		}()
 		g, err := p.cache.Get(ctx, key)
 		ch <- loaded{graph: g, err: err}
 	}()
