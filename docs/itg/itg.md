@@ -71,7 +71,7 @@ ITG is a best-effort optimization, so it never turns into a request failure. A p
 
 ## Observability
 
-Metrics are emitted under the get-target-graph operation and tagged with the repository. A counter records every request for which ITG was attempted. A duration histogram records how long the attempt took, tagged with a result of success when the incremental path served the request and full_query when the full query ran instead. Requests served incrementally produce an info log with the target count and duration, and declined attempts produce a warning log with the error. The hit rate is the ratio of success samples to the counter, and the full_query samples show how much time a declined attempt adds to a request that still needs a full query.
+Metrics are emitted under the get-target-graph operation and tagged with the repository. A counter records every request for which ITG was attempted. A duration histogram records how long the incremental path took, and only for requests it served. Declined attempts are not timed, because the full query that follows is already measured by the regular compute step. Requests served incrementally produce an info log with the target count and duration, and declined attempts produce a warning log with the error and the time the attempt took. The hit rate is the number of duration samples divided by the counter.
 
 ## Configuration
 
@@ -83,6 +83,6 @@ Metrics are emitted under the get-target-graph operation and tagged with the rep
 - **No eviction.** Entries are never removed, and finding the nearest entry lists every key for the repository, so the cost of each lookup grows with the number of seeded commits.
 - **Distance from the seed.** Only base commits that some request actually asked for are written, so a long gap between requested base commits makes every request diff and re-query more. Seeding on a schedule, for example from the default branch head, would bound that.
 - **Conservative root rule.** The root-package rule sends many legitimate changes to the full query. Narrowing it to roots that can actually contain the new package's files would raise the hit rate but is a correctness-sensitive change and needs its own tests against real repositories.
-- **No decline reason in metrics.** The decline reason is only in the warning log, not a tag on the metric, so aggregating why requests go to the full query means searching logs. A reason tag would need a bounded set of values.
+- **No decline reason or cost in metrics.** The decline reason and the time a declined attempt adds are only in the warning log, not in metrics, so aggregating them means searching logs. A reason tag would need a bounded set of values.
 - **Fire-and-forget seeding.** The background seed is not tracked, so shutdown can interrupt it. This matches the other best-effort cache writes, which are safe to repeat.
 - **Single-fixture evidence.** The end-to-end check runs against one small fixture. Hit rate and latency on a large repository are unmeasured.
