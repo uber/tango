@@ -506,9 +506,17 @@ service:
 		}
 	}
 	assert.Equal(t, int64(1), applicable)
+	var fallbackDurations, computeDurations int
 	for _, h := range scope.Snapshot().Histograms() {
-		assert.NotEqual(t, "orchestrator.get_target_graph.itg_compute_duration", h.Name(), "declined attempts must not record ITG duration")
+		switch h.Name() {
+		case "orchestrator.get_target_graph.itg_fallback_duration":
+			fallbackDurations++
+		case "orchestrator.get_target_graph.itg_compute_duration":
+			computeDurations++
+		}
 	}
+	assert.Equal(t, 1, fallbackDurations)
+	assert.Zero(t, computeDurations)
 
 	// The full-query result is seeded in the background as the ITG base graph.
 	require.Eventually(t, func() bool {

@@ -26,7 +26,13 @@ const (
 	_metricITGApplicable = "itg_applicable"
 
 	// _metricITGComputeDuration is how long the incremental path took when it
-	// served the request. Declined attempts are not recorded: the full query that
-	// follows is measured by the regular compute step.
+	// served the request. Declined attempts are not recorded here.
 	_metricITGComputeDuration = "itg_compute_duration"
+
+	// _metricITGFallbackDuration is how long an incremental attempt took before
+	// it failed and the full query ran instead. It is separate from
+	// _metricITGComputeDuration so successes and fallbacks stay distinguishable;
+	// the two together count every attempt. It does not include the duration of
+	// the full query, which the regular compute step measures.
+	_metricITGFallbackDuration = "itg_fallback_duration"
 )

@@ -337,6 +337,8 @@ func (b *nativeOrchestrator) tryITG(
 	elapsed := time.Since(start)
 
 	if err != nil {
+		e.DurationHistogram(_opGetTargetGraph, _metricITGFallbackDuration, metrics.SlowDurationBuckets).
+			RecordDuration(elapsed)
 		// ITG is best-effort: log why it declined and fall back to the full query.
 		logger.Warn("GetTargetGraph: Incremental target graph failed, using full query",
 			zap.Duration("duration", elapsed),
