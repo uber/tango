@@ -67,11 +67,11 @@ The integration test seeds the base revision, builds a head revision that edits 
 
 ## Failure handling
 
-ITG is an optimization, so it never turns into a request failure. A provider that cannot be constructed, a cold cache, a cache read error, an unsupported change, a failed Bazel query or a failed graph update all end the same way: the orchestrator uses the full query. Seeding errors are logged and dropped. The orchestrator does not currently log why an attempt was declined, so the reason is visible only through the metrics outcome and not per request.
+ITG is a best-effort optimization, so it never turns into a request failure. A provider that cannot be constructed, a cold cache, a cache read error, an unsupported change, a failed Bazel query or a failed graph update all end the same way: the orchestrator uses the full query. Whenever the provider returns an error, the orchestrator logs it as a warning with the error and the attempt duration before falling back, so the reason a request went to the full query is visible per request. A provider that cannot be constructed and seeding errors are logged and dropped in the same way.
 
 ## Observability
 
-Metrics are emitted under the get-target-graph operation and tagged with the repository. A counter records every request for which ITG was attempted. A duration histogram records how long the attempt took, tagged with a result of success when the incremental path served the request and full_query when the full query ran instead. Requests served incrementally also produce an info log with the target count and duration. The hit rate is the ratio of success samples to the counter, and the full_query samples show how much time a declined attempt adds to a request that still needs a full query.
+Metrics are emitted under the get-target-graph operation and tagged with the repository. A counter records every request for which ITG was attempted. A duration histogram records how long the attempt took, tagged with a result of success when the incremental path served the request and full_query when the full query ran instead. Requests served incrementally produce an info log with the target count and duration, and declined attempts produce a warning log with the error. The hit rate is the ratio of success samples to the counter, and the full_query samples show how much time a declined attempt adds to a request that still needs a full query.
 
 ## Configuration
 
@@ -83,6 +83,6 @@ Metrics are emitted under the get-target-graph operation and tagged with the rep
 - **No eviction.** Entries are never removed, and finding the nearest entry lists every key for the repository, so the cost of each lookup grows with the number of seeded commits.
 - **Distance from the seed.** Only base commits that some request actually asked for are written, so a long gap between requested base commits makes every request diff and re-query more. Seeding on a schedule, for example from the default branch head, would bound that.
 - **Conservative root rule.** The root-package rule sends many legitimate changes to the full query. Narrowing it to roots that can actually contain the new package's files would raise the hit rate but is a correctness-sensitive change and needs its own tests against real repositories.
-- **No decline reason.** Operators cannot see why requests go to the full query without a log line or a reason tag on the metric.
+- **No decline reason in metrics.** The decline reason is only in the warning log, not a tag on the metric, so aggregating why requests go to the full query means searching logs. A reason tag would need a bounded set of values.
 - **Fire-and-forget seeding.** The background seed is not tracked, so shutdown can interrupt it. This matches the other best-effort cache writes, which are safe to repeat.
 - **Single-fixture evidence.** The end-to-end check runs against one small fixture. Hit rate and latency on a large repository are unmeasured.
