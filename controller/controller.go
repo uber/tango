@@ -67,6 +67,8 @@ type controller struct {
 type Controller interface {
 	GetTargetGraph(ctx context.Context, req entity.GetTargetGraphRequest, repo config.RepositoryConfig) (storage.GraphReader, error)
 	GetChangedTargets(ctx context.Context, req entity.GetChangedTargetsRequest, repo config.RepositoryConfig) ([]entity.GetChangedTargetsResponse, error)
+	SubmitTargetGraphJob(ctx context.Context, req entity.GetTargetGraphRequest, repo config.RepositoryConfig) (string, entity.JobStatus, error)
+	PollTargetGraphJob(ctx context.Context, token string) (entity.JobStatus, storage.GraphReader, error)
 }
 
 // NewController creates a new controller. appCtx is cancelled on process
