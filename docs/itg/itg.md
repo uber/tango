@@ -76,13 +76,3 @@ Metrics are emitted under the get-target-graph operation and tagged with the rep
 ## Configuration
 
 `itg_enabled` on the repository configuration turns ITG on for that repository. It defaults to false and has no environment variable or shadow mode. The provider reuses existing repository settings and adds none of its own: Bazel command and startup and extra arguments, query timeout, excluded files, full-hash repositories, all-targets files and the Bzlmod flag.
-
-## Risks and open questions
-
-- **Cache identity does not cover configuration.** The ITG cache key is repository, commit time and SHA. It does not include excluded files, Bazel arguments, hashing configuration or a schema version, so a configuration or algorithm change can leave stale base graphs that produce wrong hashes. This also sits outside the shared cache-key helpers that the other artifacts use. Options are to fold a configuration fingerprint and a schema version into the key, or to document an invalidation procedure.
-- **No eviction.** Entries are never removed, and finding the nearest entry lists every key for the repository, so the cost of each lookup grows with the number of seeded commits.
-- **Distance from the seed.** Only base commits that some request actually asked for are written, so a long gap between requested base commits makes every request diff and re-query more. Seeding on a schedule, for example from the default branch head, would bound that.
-- **Conservative root rule.** The root-package rule sends many legitimate changes to the full query. Narrowing it to roots that can actually contain the new package's files would raise the hit rate but is a correctness-sensitive change and needs its own tests against real repositories.
-- **No decline reason in metrics.** The decline reason is only in the warning log, not a tag on the metric, so aggregating why requests go to the full query means searching logs. A reason tag would need a bounded set of values.
-- **Fire-and-forget seeding.** The background seed is not tracked, so shutdown can interrupt it. This matches the other best-effort cache writes, which are safe to repeat.
-- **Single-fixture evidence.** The end-to-end check runs against one small fixture. Hit rate and latency on a large repository are unmeasured.
