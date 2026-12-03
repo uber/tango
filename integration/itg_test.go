@@ -34,6 +34,7 @@ import (
 const (
 	_itgApplicableMetric = "orchestrator.get_target_graph.itg_applicable"
 	_itgDurationMetric   = "orchestrator.get_target_graph.itg_compute_duration"
+	_itgFallbackMetric   = "orchestrator.get_target_graph.itg_fallback_duration"
 )
 
 // graphEdges fetches the target graph for build and returns every target name
@@ -72,10 +73,10 @@ func counterValue(scope tally.TestScope, name string) int64 {
 	return total
 }
 
-func durationSamples(scope tally.TestScope, name, result string) int {
+func durationSamples(scope tally.TestScope, name string) int {
 	var n int
 	for _, h := range scope.Snapshot().Histograms() {
-		if h.Name() != name || h.Tags()["repo"] != "integration-repository" || h.Tags()["result"] != result {
+		if h.Name() != name || h.Tags()["repo"] != "integration-repository" {
 			continue
 		}
 		for _, count := range h.Durations() {
@@ -143,7 +144,8 @@ func TestIntegration_ITG(t *testing.T) {
 	itgEdges := graphEdges(t, itgClient, buildDesc(remote, head))
 
 	assert.GreaterOrEqual(t, counterValue(scope, _itgApplicableMetric), int64(1))
-	assert.Equal(t, 1, durationSamples(scope, _itgDurationMetric, "success"), "head request should be computed incrementally")
+	assert.Equal(t, 1, durationSamples(scope, _itgDurationMetric), "head request should be computed incrementally")
+	assert.Zero(t, durationSamples(scope, _itgFallbackMetric), "head request should not fall back to the full query")
 
 	fullAddr := startServer(t, remote)
 	fullEdges := graphEdges(t, newClient(t, fullAddr), buildDesc(remote, head))
