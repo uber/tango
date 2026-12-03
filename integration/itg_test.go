@@ -141,11 +141,14 @@ func TestIntegration_ITG(t *testing.T) {
 		return err == nil && len(keys) > 0
 	}, time.Minute, 100*time.Millisecond, "expected the base graph to be seeded in the ITG cache")
 
+	// The seeding request ran against a cold cache, so it counts as a fallback.
+	fallbacksBeforeHead := durationSamples(scope, _itgFallbackMetric)
+
 	itgEdges := graphEdges(t, itgClient, buildDesc(remote, head))
 
 	assert.GreaterOrEqual(t, counterValue(scope, _itgApplicableMetric), int64(1))
 	assert.Equal(t, 1, durationSamples(scope, _itgDurationMetric), "head request should be computed incrementally")
-	assert.Zero(t, durationSamples(scope, _itgFallbackMetric), "head request should not fall back to the full query")
+	assert.Equal(t, fallbacksBeforeHead, durationSamples(scope, _itgFallbackMetric), "head request should not fall back to the full query")
 
 	fullAddr := startServer(t, remote)
 	fullEdges := graphEdges(t, newClient(t, fullAddr), buildDesc(remote, head))
