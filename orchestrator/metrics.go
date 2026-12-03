@@ -19,3 +19,20 @@ const _opGetTargetGraph = "get_target_graph"
 
 // _opTreehashCacheWrite tracks treehash mapping upload that runs before graph computation.
 const _opTreehashCacheWrite = "treehash_cache_write"
+
+const (
+	// _metricITGApplicable counts requests for which the incremental target
+	// graph was attempted: the repository enables it and the request is eligible.
+	_metricITGApplicable = "itg_applicable"
+
+	// _metricITGComputeDuration is how long the incremental path took when it
+	// served the request. Declined attempts are not recorded here.
+	_metricITGComputeDuration = "itg_compute_duration"
+
+	// _metricITGFallbackDuration is how long an incremental attempt took before
+	// it failed and the full query ran instead. It is separate from
+	// _metricITGComputeDuration so successes and fallbacks stay distinguishable;
+	// the two together count every attempt. It does not include the duration of
+	// the full query, which the regular compute step measures.
+	_metricITGFallbackDuration = "itg_fallback_duration"
+)
