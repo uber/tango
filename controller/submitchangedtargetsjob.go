@@ -50,9 +50,12 @@ func (c *controller) computeChangedTargets(ctx context.Context, logger *zap.Logg
 			return "", err
 		}
 		if err == nil {
-			cached, err := c.readComparedTargetsAt(ctx, e, logger, cacheKey)
-			if err != nil || len(cached) > 0 {
-				return cacheKey, err
+			cached, err := c.readComparedTargetsAt(ctx, e, cacheKey)
+			if err != nil && !storage.IsNotFound(err) && !errors.Is(err, errCorruptComparedTargets) {
+				return "", err
+			}
+			if len(cached) > 0 {
+				return cacheKey, nil
 			}
 		}
 	}
