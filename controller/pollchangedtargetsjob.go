@@ -22,7 +22,6 @@ import (
 	"github.com/uber/tango/core/storage"
 	"github.com/uber/tango/entity"
 	"github.com/uber/tango/observability/metrics"
-	"go.uber.org/zap"
 )
 
 // PollChangedTargetsJob returns the job status and, after COMPLETED, the changed-target chunks.
@@ -34,8 +33,7 @@ func (c *controller) PollChangedTargetsJob(ctx context.Context, token string) (e
 		return status, nil, err
 	}
 	e := c.emitter.Tagged(map[string]string{metrics.TagRepo: status.RepositoryID})
-	logger := c.logger.With(zap.String("repository", status.RepositoryID), zap.String("job_token", token))
-	chunks, err := c.readComparedTargetsAt(ctx, e, logger, status.ResultKey)
+	chunks, err := c.readComparedTargetsAt(ctx, e, status.ResultKey)
 	if err != nil {
 		return status, nil, fmt.Errorf("read compared targets: %w", err)
 	}

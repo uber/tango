@@ -1061,6 +1061,25 @@ func TestComparedTargetsFromCache(t *testing.T) {
 		assert.Nil(t, cached)
 	})
 
+	t.Run("storage error is returned", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		st := storagemock.NewMockStorage(ctrl)
+		st.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, req storage.DownloadRequest) (storage.DownloadResponse, error) {
+				if strings.Contains(req.Key, "compared-targets") {
+					return storage.DownloadResponse{}, errors.New("storage down")
+				}
+				return storage.DownloadResponse{ReadCloser: io.NopCloser(strings.NewReader("treehash"))}, nil
+			}).AnyTimes()
+
+		c := newTestController(zaptest.NewLogger(t))
+		c.storage = st
+
+		cached, err := c.comparedTargetsFromCache(t.Context(), c.emitter, c.logger, changedTargetsRequest(), testRepositoryID("repo:go-code"), time.Now())
+		require.Error(t, err)
+		assert.Nil(t, cached)
+	})
+
 	t.Run("clean hit is returned", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 

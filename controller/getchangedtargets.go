@@ -145,7 +145,14 @@ func (c *controller) comparedTargetsFromCache(ctx context.Context, e *metrics.Em
 	if err != nil {
 		return nil, err
 	}
-	cached, err := c.readComparedTargetsAt(ctx, e, logger, cacheKey)
+	cached, err := c.readComparedTargetsAt(ctx, e, cacheKey)
+	if errors.Is(err, errCorruptComparedTargets) {
+		logger.Warn("GetChangedTargets: Cached result is incomplete, recomputing", zap.Error(err))
+		return nil, nil
+	}
+	if storage.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil || len(cached) == 0 {
 		return nil, err
 	}
@@ -171,15 +178,13 @@ func (c *controller) comparedTargetsKey(ctx context.Context, e *metrics.Emitter,
 	return cachekey.GetComparedTargetsCachePath(repositoryID, treehash1, treehash2, request.ExcludeFilesRegex), nil
 }
 
-func (c *controller) readComparedTargetsAt(ctx context.Context, e *metrics.Emitter, logger *zap.Logger, cacheKey string) ([]entity.GetChangedTargetsResponse, error) {
-	cachedReader, cacheErr := storage.NewChangedTargetsReader(ctx, c.storage, cacheKey)
-	if cacheErr != nil && !storage.IsNotFound(cacheErr) {
-		logger.Warn("GetChangedTargets: Failed to read from cache, proceeding to compute", zap.Error(cacheErr))
-		return nil, nil
-	}
-	if cachedReader == nil {
-		metrics.RecordCacheLookup(e, opGetChangedTargets, metrics.ComparedTargetsCacheLookup, cacheErr)
-		return nil, nil
+var errCorruptComparedTargets = errors.New("corrupt compared targets")
+
+func (c *controller) readComparedTargetsAt(ctx context.Context, e *metrics.Emitter, cacheKey string) ([]entity.GetChangedTargetsResponse, error) {
+	cachedReader, err := storage.NewChangedTargetsReader(ctx, c.storage, cacheKey)
+	if err != nil {
+		metrics.RecordCacheLookup(e, opGetChangedTargets, metrics.ComparedTargetsCacheLookup, err)
+		return nil, fmt.Errorf("open compared targets: %w", err)
 	}
 
 	// Buffer all responses before sending any. A concurrent goroutine write may have
@@ -207,9 +212,7 @@ func (c *controller) readComparedTargetsAt(ctx context.Context, e *metrics.Emitt
 	_ = cachedReader.Close()
 
 	if readErr != nil {
-		// Blob is corrupt (likely an incomplete write); recompute.
-		logger.Warn("GetChangedTargets: Cached result is incomplete, recomputing", zap.Error(readErr))
-		return nil, nil
+		return nil, fmt.Errorf("%w: %w", errCorruptComparedTargets, readErr)
 	}
 	return cached, nil
 }
