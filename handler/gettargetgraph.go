@@ -38,7 +38,7 @@ func (h *handler) GetTargetGraph(request *pb.GetTargetGraphRequest, stream pb.Ta
 	defer func() {
 		op.Complete(retErr)
 		if retErr != nil {
-			logger.Error("GetTargetGraph failed", tangoerrors.Fields(retErr)...)
+			logRPCError(logger, "GetTargetGraph failed", retErr)
 			retErr = toWireError(retErr)
 		}
 	}()

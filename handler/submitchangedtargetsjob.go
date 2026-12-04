@@ -37,7 +37,7 @@ func (h *handler) SubmitChangedTargetsJob(ctx context.Context, request *pb.GetCh
 	defer func() {
 		op.Complete(retErr)
 		if retErr != nil {
-			logger.Error("SubmitChangedTargetsJob failed", tangoerrors.Fields(retErr)...)
+			logRPCError(logger, "SubmitChangedTargetsJob failed", retErr)
 			retErr = toWireError(retErr)
 		}
 	}()

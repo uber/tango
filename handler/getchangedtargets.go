@@ -39,7 +39,7 @@ func (h *handler) GetChangedTargets(request *pb.GetChangedTargetsRequest, stream
 	defer func() {
 		op.Complete(retErr)
 		if retErr != nil {
-			logger.Error("GetChangedTargets failed", tangoerrors.Fields(retErr)...)
+			logRPCError(logger, "GetChangedTargets failed", retErr)
 			retErr = toWireError(retErr)
 		}
 	}()

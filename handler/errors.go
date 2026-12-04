@@ -15,7 +15,10 @@
 package handler
 
 import (
+	tangoerrors "github.com/uber/tango/core/errors"
 	"github.com/uber/tango/mapper/proto"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // toWireError converts err into a YARPC error carrying a TangoError detail so
@@ -25,4 +28,15 @@ import (
 // docs/errors/errors.md. Nil errors pass through unchanged.
 func toWireError(err error) error {
 	return proto.ToProtoError(err)
+}
+
+// logRPCError logs err at Warn for user and cancelled errors and at Error for
+// infrastructure errors.
+func logRPCError(logger *zap.Logger, msg string, err error, fields ...zap.Field) {
+	level := zapcore.ErrorLevel
+	switch tangoerrors.GetErrorCode(err) {
+	case tangoerrors.ErrorUser, tangoerrors.ErrorCancelled:
+		level = zapcore.WarnLevel
+	}
+	logger.Log(level, msg, append(tangoerrors.Fields(err), fields...)...)
 }
