@@ -32,6 +32,7 @@ go_library(
         "@org_uber_go_fx//:fx",
         "@org_uber_go_yarpc//yarpcerrors",
         "@org_uber_go_zap//:zap",
+        "@org_uber_go_zap//zapcore",
     ],
 )
 
@@ -40,6 +41,7 @@ go_test(
     srcs = [
         "chunk_merge_test.go",
         "distance_filter_test.go",
+        "errors_test.go",
         "getchangedtargetgraph_test.go",
         "getchangedtargets_test.go",
         "gettargetgraph_test.go",
@@ -69,6 +71,8 @@ go_test(
         "@org_uber_go_yarpc//encoding/protobuf",
         "@org_uber_go_yarpc//yarpcerrors",
         "@org_uber_go_zap//:zap",
+        "@org_uber_go_zap//zapcore",
         "@org_uber_go_zap//zaptest",
+        "@org_uber_go_zap//zaptest/observer",
     ],
 )

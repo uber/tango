@@ -18,7 +18,6 @@ import (
 	"context"
 	"time"
 
-	tangoerrors "github.com/uber/tango/core/errors"
 	"github.com/uber/tango/mapper/proto"
 	"github.com/uber/tango/observability/metrics"
 	pb "github.com/uber/tango/tangopb"
@@ -36,7 +35,7 @@ func (h *handler) PollChangedTargetsJob(ctx context.Context, request *pb.PollJob
 	defer func() {
 		metrics.BeginAt(e, opPollChangedTargetsJob, metrics.SlowDurationBuckets, start).Complete(retErr)
 		if retErr != nil {
-			h.logger.Error("PollChangedTargetsJob failed", append(tangoerrors.Fields(retErr), zap.String("repository", repo), zap.String("job_token", request.GetToken()))...)
+			logRPCError(h.logger, "PollChangedTargetsJob failed", retErr, zap.String("repository", repo), zap.String("job_token", request.GetToken()))
 			retErr = toWireError(retErr)
 		}
 	}()
