@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	tangoerrors "github.com/uber/tango/core/errors"
+	"github.com/uber/tango/entity"
 	"github.com/uber/tango/tangopb"
 	"go.uber.org/yarpc/encoding/protobuf"
 	"go.uber.org/yarpc/yarpcerrors"
@@ -73,6 +74,29 @@ func TestToProtoErrorCode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, toProtoErrorCode(tt.code))
+		})
+	}
+}
+
+func TestJobStatusToProto(t *testing.T) {
+	tests := []struct {
+		name   string
+		status entity.JobStatus
+		want   *tangopb.JobStatus
+	}{
+		{name: "running", status: entity.JobStatus{State: entity.JobStateRunning}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_RUNNING}},
+		{name: "completed", status: entity.JobStatus{State: entity.JobStateCompleted, ResultKey: "key"}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_COMPLETED}},
+		{
+			name:   "failed",
+			status: entity.JobStatus{State: entity.JobStateFailed, ErrorCode: tangoerrors.ErrorUser, ErrorMessage: "bad revision"},
+			want:   &tangopb.JobStatus{State: tangopb.JOB_STATE_FAILED, Error: &tangopb.TangoError{Code: tangopb.ERROR_USER, Message: "bad revision"}},
+		},
+		{name: "invalid", status: entity.JobStatus{}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_INVALID}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, JobStatusToProto(tt.status))
 		})
 	}
 }

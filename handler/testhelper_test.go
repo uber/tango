@@ -14,7 +14,14 @@
 
 package handler
 
-import "github.com/uber/tango/config"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/uber/tango/config"
+	pb "github.com/uber/tango/tangopb"
+	"go.uber.org/yarpc/encoding/protobuf"
+)
 
 // allowAnyRepositoryConfigProvider resolves every remote to a fixed
 // repository, mirroring the stub of the same name in controller's tests.
@@ -25,4 +32,14 @@ func (allowAnyRepositoryConfigProvider) GetRepositoryConfig(remote string) (conf
 		Remote:       remote,
 		RepositoryID: "test-repository",
 	}, true
+}
+
+// wireErrorCode returns the code of the TangoError detail in a wire error.
+func wireErrorCode(t *testing.T, err error) pb.ErrorCode {
+	t.Helper()
+	details := protobuf.GetErrorDetails(err)
+	require.Len(t, details, 1)
+	tangoErr, ok := details[0].(*pb.TangoError)
+	require.True(t, ok)
+	return tangoErr.Code
 }

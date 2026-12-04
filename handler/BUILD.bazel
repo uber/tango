@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "handler",
     srcs = [
+        "chunk_merge.go",
         "distance_filter.go",
         "errors.go",
         "getchangedtargetgraph.go",
@@ -37,6 +38,7 @@ go_library(
 go_test(
     name = "handler_test",
     srcs = [
+        "chunk_merge_test.go",
         "distance_filter_test.go",
         "getchangedtargetgraph_test.go",
         "getchangedtargets_test.go",
@@ -44,6 +46,10 @@ go_test(
         "handler_test.go",
         "metrics_test.go",
         "output_filter_test.go",
+        "pollchangedtargetsjob_test.go",
+        "polltargetgraphjob_test.go",
+        "submitchangedtargetsjob_test.go",
+        "submittargetgraphjob_test.go",
         "testhelper_test.go",
         "wireerror_test.go",
     ],

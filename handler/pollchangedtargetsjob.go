@@ -16,12 +16,43 @@ package handler
 
 import (
 	"context"
+	"time"
 
 	tangoerrors "github.com/uber/tango/core/errors"
+	"github.com/uber/tango/mapper/proto"
+	"github.com/uber/tango/observability/metrics"
 	pb "github.com/uber/tango/tangopb"
-	"go.uber.org/yarpc/yarpcerrors"
+	"go.uber.org/zap"
 )
 
-func (h *handler) PollChangedTargetsJob(ctx context.Context, request *pb.PollJobRequest) (*pb.PollChangedTargetsJobResponse, error) {
-	return nil, tangoerrors.NewInfra(yarpcerrors.Newf(yarpcerrors.CodeUnimplemented, "PollChangedTargetsJob is not yet implemented"))
+func (h *handler) PollChangedTargetsJob(ctx context.Context, request *pb.PollJobRequest) (_ *pb.PollChangedTargetsJobResponse, retErr error) {
+	start := time.Now()
+	status, chunks, err := h.controller.PollChangedTargetsJob(ctx, request.GetToken())
+	repo := status.RepositoryID
+	if repo == "" {
+		repo = unknownRepositoryMetricLabel
+	}
+	e := h.emitter.Tagged(map[string]string{metrics.TagRepo: repo})
+	defer func() {
+		metrics.BeginAt(e, opPollChangedTargetsJob, metrics.SlowDurationBuckets, start).Complete(retErr)
+		if retErr != nil {
+			h.logger.Error("PollChangedTargetsJob failed", append(tangoerrors.Fields(retErr), zap.String("repository", repo), zap.String("job_token", request.GetToken()))...)
+			retErr = toWireError(retErr)
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+
+	resp := &pb.PollChangedTargetsJobResponse{Status: proto.JobStatusToProto(status)}
+	maxDist := int32(-1)
+	if request.GetOutputConfig() != nil {
+		maxDist = request.GetOutputConfig().GetMaxDistance()
+	}
+	for i := range chunks {
+		if err := mergeChangedTargetsChunk(resp, trimChangedTargetsResponse(&chunks[i], maxDist, request.GetOutputConfig())); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
 }
