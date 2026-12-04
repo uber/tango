@@ -38,7 +38,7 @@ func (h *handler) SubmitTargetGraphJob(ctx context.Context, request *pb.GetTarge
 	defer func() {
 		op.Complete(retErr)
 		if retErr != nil {
-			logger.Error("SubmitTargetGraphJob failed", tangoerrors.Fields(retErr)...)
+			logRPCError(logger, "SubmitTargetGraphJob failed", retErr)
 			retErr = toWireError(retErr)
 		}
 	}()
