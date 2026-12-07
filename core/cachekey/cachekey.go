@@ -56,9 +56,18 @@ func IsTGBGraphPath(key string) bool {
 func GetTreehashCachePath(repositoryID string, buildDescription entity.BuildDescription) string {
 	path := filepath.Join(repositoryID, "treehashes", fmt.Sprintf("base-sha-%s", buildDescription.BaseSha))
 	if len(buildDescription.ChangeRequests) > 0 {
-		path += "_request-urls-" + url.GetReqURLsHash(buildDescription.ChangeRequests)
+		path += "_request-urls-" + requestCompositionHash(buildDescription.ChangeRequests)
 	}
 	return path
+}
+
+// requestCompositionHash separates merged source trees from legacy patch
+// composition, including job results cached before any treehash lookup.
+func requestCompositionHash(requests []entity.ChangeRequest) string {
+	if len(requests) == 0 {
+		return ""
+	}
+	return "git-merge-v1-" + url.GetReqURLsHash(requests)
 }
 
 // GetComparedTargetsCachePath returns the cache path for a compared target graph result.

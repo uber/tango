@@ -35,8 +35,26 @@ func TestGetTreehashCachePath(t *testing.T) {
 	}
 	repositoryID := "test-repository"
 	got := GetTreehashCachePath(repositoryID, desc)
-	want := filepath.Join(repositoryID, "treehashes", "base-sha-deadbeef") + "_request-urls-" + url.GetReqURLsHash(desc.ChangeRequests)
+	want := filepath.Join(repositoryID, "treehashes", "base-sha-deadbeef") + "_request-urls-git-merge-v1-" + url.GetReqURLsHash(desc.ChangeRequests)
 	assert.Equal(t, want, got)
+}
+
+func TestGetTreehashCachePath_InvalidatesPatchComposition(t *testing.T) {
+	t.Parallel()
+	requests := []entity.ChangeRequest{
+		{URL: "github://github.com/org/repo/pull/1/1111111111111111111111111111111111111111"},
+		{URL: "github://github.com/org/repo/pull/2/2222222222222222222222222222222222222222"},
+	}
+	for count := 0; count <= len(requests); count++ {
+		desc := entity.BuildDescription{BaseSha: "base", ChangeRequests: requests[:count]}
+		legacy := filepath.Join("repo", "treehashes", "base-sha-base")
+		if count > 0 {
+			legacy += "_request-urls-" + url.GetReqURLsHash(desc.ChangeRequests)
+			assert.NotEqual(t, legacy, GetTreehashCachePath("repo", desc), "must not reuse patch-composed content")
+		} else {
+			assert.Equal(t, legacy, GetTreehashCachePath("repo", desc), "base-only content is unchanged")
+		}
+	}
 }
 
 func TestGetComparedTargetsCachePath(t *testing.T) {

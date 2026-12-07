@@ -183,6 +183,17 @@ func TestApplyPatch_passesPatchViaStdin(t *testing.T) {
 	require.True(t, reflect.DeepEqual(patch, c.stdin))
 }
 
+func TestMerge_preservesOptionsAndError(t *testing.T) {
+	wantErr := errors.New("merge failed")
+	m := &mockRunner{err: wantErr}
+	g := &impl{directory: "/repo", runner: m}
+	err := g.Merge(context.Background(), "pinned-head", "--no-ff", "--strategy=ort")
+	require.ErrorIs(t, err, wantErr)
+	require.Len(t, m.calls, 1)
+	assert.Equal(t, runnerCall{kind: "run", dir: "/repo", name: "git",
+		args: []string{"merge", "--no-ff", "--strategy=ort", "--", "pinned-head"}}, m.calls[0])
+}
+
 func TestRevParse_returnsStringFromRunner(t *testing.T) {
 	m := &mockRunner{out: []byte("abc123\n")}
 	g := &impl{directory: "/repo", runner: m}
