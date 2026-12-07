@@ -22,7 +22,6 @@ import (
 	"strconv"
 
 	"github.com/uber/tango/entity"
-	"github.com/uber/tango/internal/url"
 )
 
 // GetTargetGraphJobToken returns the job token, a digest of the computation inputs and bypass_cache.
@@ -58,7 +57,7 @@ func writeBuildDescription(h hash.Hash, desc entity.BuildDescription) {
 	writeFramedString(h, desc.Remote)
 	writeFramedString(h, desc.BaseSha)
 	writeFramedString(h, desc.Strategy.String())
-	writeFramedString(h, url.GetReqURLsHash(desc.ChangeRequests))
+	writeFramedString(h, requestCompositionHash(desc.ChangeRequests))
 }
 
 func writeBool(h hash.Hash, b bool) {

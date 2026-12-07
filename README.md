@@ -39,6 +39,12 @@ make run-client-changed-targets REMOTE=https://github.com/uber/tango.git BASE_SH
 
 For a complete list of available commands, run `make help`.
 
+### Pinned change requests
+
+A build description names one base commit and an ordered list of pinned change-request URIs. Tango fetches and validates every pin against its PR ref, then merges each exact head into the current workspace using Git's `ort` strategy. Original heads remain merge parents, so a stacked child contributes its remaining changes, independent changes are retained, and a head already present by ancestry is a no-op. The base commit's disjoint changes are preserved. Real merge conflicts, unrelated histories, and invalid or unreachable pins remain errors; Tango does not substitute a moving PR head.
+
+Upgrading from patch composition invalidates source-to-treehash mappings and new asynchronous submissions for every nonempty request list, including a single request. Base-only cache keys and graph/comparison blobs keyed by the actual content tree remain compatible. Existing asynchronous poll tokens still identify their original jobs; resubmit a description to compute it with merge composition. Consumers that persist their own analysis signatures must drain or otherwise retire that work before switching implementations rather than silently reinterpreting old signatures.
+
 ## Installation
 
 The project is self-contained and uses `tools/bazel` wrapper to automatically download and manage Bazel.

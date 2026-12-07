@@ -241,7 +241,7 @@ The cache is the single most performance-sensitive piece of Tango. Cache identit
 
 | Artifact | Current key dimensions | Read/write ownership |
 |---|---|---|
-| Treehash mapping | Short remote, base SHA, ordered change-request URL list | Controller reads for fast paths; orchestrator writes synchronously when storing a newly computed graph. |
+| Treehash mapping | Short remote, base SHA, ordered change-request URL list and nonempty-list composition version | Controller reads for fast paths; orchestrator writes synchronously when storing a newly computed graph. |
 | Target graph | Short remote, treehash, computation strategy, sorted extra exclusion regexes | Controller performs the initial read; orchestrator reads again after deriving the treehash and synchronously writes a computed miss. |
 | Compared targets | Short remote, ordered treehash pair, sorted extra exclusion regexes | Controller reads with miss/corruption fallback and writes asynchronously, best-effort. |
 

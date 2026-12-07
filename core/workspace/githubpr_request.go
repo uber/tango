@@ -42,8 +42,9 @@ func newGitHubPRRequest(git git.Interface, remote string, pr githubpr.PullReques
 	}
 }
 
-// Apply fetches the PR ref, verifies the pinned head SHA is reachable,
-// diffs against it, and applies the patch to the workspace.
+// Apply verifies and merges the pinned head into the current workspace.
+// Keeping that head as a merge parent lets later descendants apply only
+// their remaining changes while retaining independently merged work.
 func (r *githubPullRequest) Apply(ctx context.Context) error {
 	r.logger.Info("Applying GitHub PR", zap.String("pr_number", r.pr.Number), zap.String("base_ref", r.baseRef), zap.String("head_sha", r.pr.HeadSHA))
 	ref := fmt.Sprintf("+pull/%s/head:pull/%s/head", r.pr.Number, r.pr.Number)
@@ -59,17 +60,9 @@ func (r *githubPullRequest) Apply(ctx context.Context) error {
 	if !isAncestor {
 		return fmt.Errorf("head SHA %q is not an ancestor of PR %s", r.pr.HeadSHA, r.pr.Number)
 	}
-	patch, err := r.git.Diff(ctx, r.baseRef, r.pr.HeadSHA, "--binary", "--merge-base")
+	err = r.git.Merge(ctx, r.pr.HeadSHA, "--no-ff", "--no-edit", "--no-gpg-sign", "--strategy=ort", "--message=Applied PR: "+r.pr.Number)
 	if err != nil {
-		return fmt.Errorf("compute diff for PR %s: %w", r.pr.Number, err)
-	}
-	err = r.git.ApplyPatch(ctx, patch)
-	if err != nil {
-		return fmt.Errorf("apply patch for PR %s: %w", r.pr.Number, err)
-	}
-	err = r.git.Commit(ctx, fmt.Sprintf("Applied PR: %s", r.pr.Number), "--allow-empty")
-	if err != nil {
-		return fmt.Errorf("commit PR %s: %w", r.pr.Number, err)
+		return fmt.Errorf("merge PR %s: %w", r.pr.Number, err)
 	}
 	err = r.git.SubmoduleUpdate(ctx)
 	if err != nil {

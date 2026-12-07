@@ -182,3 +182,109 @@ func TestGitHubPR_RealGit_RejectsNonAncestorSHA(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, req.Apply(ctx))
 }
+
+func TestWorkspace_RealGit_ComposesPinnedRequests(t *testing.T) {
+	for _, mode := range []string{"edit", "delete", "three heads", "advanced base", "independent", "empty head", "already on base", "invalid redundant pin", "conflict", "unrelated"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			logger := zap.NewNop()
+			source := t.TempDir()
+			runGit(t, source, "init", "-b", "main")
+			writeFile := func(name, content string) {
+				require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(content), 0o644))
+			}
+			commit := func(message string) string {
+				runGit(t, source, "add", "-A")
+				runGit(t, source, "commit", "--allow-empty", "-m", message)
+				return runGit(t, source, "rev-parse", "HEAD")
+			}
+			writeFile("base.txt", "base\n")
+			base := commit("base")
+			runGit(t, source, "checkout", "-b", "first")
+			if mode != "empty head" {
+				writeFile("created.txt", "first\n")
+			}
+			if mode == "conflict" {
+				writeFile("base.txt", "first\n")
+			}
+			heads := []string{commit("first")}
+			runGit(t, source, "checkout", "-b", "second")
+			switch mode {
+			case "unrelated":
+				runGit(t, source, "checkout", "--orphan", "unrelated")
+				runGit(t, source, "rm", "-rf", ".")
+				writeFile("unrelated.txt", "unrelated\n")
+			case "delete":
+				require.NoError(t, os.Remove(filepath.Join(source, "created.txt")))
+				writeFile("stays.txt", "second\n")
+			case "independent", "conflict":
+				runGit(t, source, "checkout", "--detach", base)
+				if mode == "conflict" {
+					writeFile("base.txt", "second\n")
+				} else {
+					writeFile("independent.txt", "second\n")
+				}
+			default:
+				writeFile("created.txt", "second\n")
+			}
+			heads = append(heads, commit("second"))
+			expected := map[string]string{"base.txt": "base\n", "created.txt": "second\n"}
+			switch mode {
+			case "delete":
+				delete(expected, "created.txt")
+				expected["stays.txt"] = "second\n"
+			case "independent":
+				expected["created.txt"] = "first\n"
+				expected["independent.txt"] = "second\n"
+			case "three heads":
+				writeFile("created.txt", "third\n")
+				heads = append(heads, commit("third"))
+				expected["created.txt"] = "third\n"
+			case "advanced base":
+				runGit(t, source, "checkout", "main")
+				writeFile("trunk.txt", "advanced\n")
+				base = commit("advance trunk")
+				expected["trunk.txt"] = "advanced\n"
+			case "already on base":
+				base = heads[0]
+			}
+
+			// Construct the expected content independently of request application.
+			runGit(t, source, "checkout", "--detach", base)
+			for _, name := range []string{"base.txt", "created.txt", "stays.txt", "independent.txt", "trunk.txt"} {
+				if content, ok := expected[name]; ok {
+					writeFile(name, content)
+				} else if err := os.Remove(filepath.Join(source, name)); err != nil {
+					require.True(t, os.IsNotExist(err), "%v", err)
+				}
+			}
+			commit("expected content")
+			expectedTree := runGit(t, source, "rev-parse", "HEAD^{tree}")
+			bare := filepath.Join(t.TempDir(), "remote.git")
+			runGit(t, t.TempDir(), "clone", "--bare", source, bare)
+			for i, head := range heads {
+				runGit(t, source, "push", bare, fmt.Sprintf("%s:refs/pull/%d/head", head, i+1))
+			}
+			if mode == "invalid redundant pin" {
+				runGit(t, source, "push", "--force", bare, fmt.Sprintf("%s:refs/pull/1/head", base))
+			}
+			worker := cloneWorker(t, bare, base)
+			g := git.New(worker, logger)
+			w := workspace.NewWorkspace(workspace.WorkspaceParams{Path: worker, Git: g, Logger: logger})
+			var requests []workspace.Request
+			for i, head := range heads {
+				request, err := workspace.NewRequest(changeURI(fmt.Sprint(i+1), head), g, bare, base, logger)
+				require.NoError(t, err)
+				requests = append(requests, request)
+			}
+			err := w.ApplyRequests(ctx, requests)
+			if mode == "conflict" || mode == "invalid redundant pin" || mode == "unrelated" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, expectedTree, runGit(t, worker, "rev-parse", "HEAD^{tree}"))
+		})
+	}
+}

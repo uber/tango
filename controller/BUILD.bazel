@@ -58,6 +58,7 @@ go_test(
         "//core/storage/storagemock",
         "//entity",
         "//internal/tgbdiff",
+        "//internal/url",
         "//observability/metrics",
         "//orchestrator",
         "//orchestrator/orchestratormock",
