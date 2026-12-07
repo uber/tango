@@ -33,6 +33,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	buildpb "github.com/bazelbuild/buildtools/build_proto"
 	"github.com/uber/tango/config"
@@ -43,6 +44,7 @@ import (
 	"github.com/uber/tango/core/itg/graph"
 	"github.com/uber/tango/core/itg/workspaceutils"
 	"github.com/uber/tango/core/targethasher"
+	"go.uber.org/zap"
 )
 
 // File-classification patterns. A .bzl file is classified by the analyzer as
@@ -57,13 +59,26 @@ var (
 		`^WORKSPACE$`,
 		`^WORKSPACE\.bzlmod$`,
 		`^MODULE\.bazel(\.lock)?$`,
+		// A Bazel upgrade changes the query output of most rules (their
+		// $rule_implementation_hash), so a graph cached under the old version
+		// must not be patched with packages re-queried under the new one.
+		`^\.bazelversion$`,
 		`^\.bazelrc$`,
 		`(^|/)bazelrc$`,
 		`^go\.mod$`,
 		`^go\.sum$`,
 		`^nogo\.json$`,
+		`^\.claude/.*$`,
 	}
 )
+
+// _targetRef is the ref the graph is computed for. The workspace is already
+// checked out to it, so the provider never checks anything out.
+const _targetRef = "HEAD"
+
+// _maxReportedPaths bounds how many offending paths an unsupported-change
+// error lists, so a large diff cannot produce an unbounded error message.
+const _maxReportedPaths = 10
 
 // _baseQueryArgs are the bazel query flags shared with the full-query path in
 // graphrunner.nativeGraphRunner.Compute. A flag that changes the shape of the
@@ -81,6 +96,15 @@ type Provider interface {
 	// SeedCache stores a full-query result so later runs have a base to build
 	// on. Without it the cache stays cold and GetResult never succeeds.
 	SeedCache(ctx context.Context, req SeedCacheRequest) error
+}
+
+// ResultPutter is an optional interface a cache.Cache may implement to store a
+// full-query result directly. SeedCache uses it when available, which skips
+// building the whole OptimizedGraph (expensive for graphs with millions of
+// targets) and encodes straight from the Result.
+type ResultPutter interface {
+	// PutResult stores result under key.
+	PutResult(ctx context.Context, result targethasher.Result, key cache.Key) error
 }
 
 // GetResultRequest contains the parameters for GetResult.
@@ -120,6 +144,18 @@ type Params struct {
 	// RepositoryConfig supplies the bazel and hashing settings that must match
 	// the full-query path so an incremental graph is comparable to a full one.
 	RepositoryConfig config.RepositoryConfig
+	// BuildFilePatterns override the default build-file patterns: files
+	// matching any of them cause their package to be re-queried. Nil uses the
+	// defaults.
+	BuildFilePatterns []string
+	// CriticalFilePatterns override the default critical-file patterns: a
+	// change to a matching file invalidates the whole graph and forces a full
+	// query. Nil uses the defaults.
+	CriticalFilePatterns []string
+	// IgnoredFilePatterns are files skipped entirely. Nil ignores none.
+	IgnoredFilePatterns []string
+	// Logger receives the per-call timing summaries. Nil disables logging.
+	Logger *zap.Logger
 }
 
 type provider struct {
@@ -132,6 +168,7 @@ type provider struct {
 	cfg           config.RepositoryConfig
 	excludedRx    []*regexp.Regexp
 	useBzlmod     bool
+	logger        *zap.Logger
 }
 
 var _ Provider = (*provider)(nil)
@@ -149,9 +186,23 @@ func New(p Params) (Provider, error) {
 		return nil, errors.New("cache is required")
 	}
 
+	buildPatterns := p.BuildFilePatterns
+	if buildPatterns == nil {
+		buildPatterns = _buildFilePatterns
+	}
+	criticalPatterns := p.CriticalFilePatterns
+	if criticalPatterns == nil {
+		criticalPatterns = _criticalFilePatterns
+	}
+	logger := p.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
 	analyzer, err := changeanalyzer.NewAnalyzer(p.Git, changeanalyzer.Config{
-		BuildFilePatterns:    _buildFilePatterns,
-		CriticalFilePatterns: _criticalFilePatterns,
+		BuildFilePatterns:    buildPatterns,
+		CriticalFilePatterns: criticalPatterns,
+		IgnoredFilePatterns:  p.IgnoredFilePatterns,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating change analyzer: %w", err)
@@ -176,6 +227,7 @@ func New(p Params) (Provider, error) {
 		cfg:           p.RepositoryConfig,
 		excludedRx:    excludedRx,
 		useBzlmod:     p.RepositoryConfig.BzlmodEnabled == nil || *p.RepositoryConfig.BzlmodEnabled,
+		logger:        logger,
 	}, nil
 }
 
@@ -188,34 +240,77 @@ func (p *provider) GetResult(ctx context.Context, req GetResultRequest) (targeth
 	return toResult(g), nil
 }
 
-func (p *provider) getGraph(ctx context.Context, req GetResultRequest) (*graph.OptimizedGraph, error) {
+// getGraph incrementally computes the graph at HEAD.
+//
+// Every stage is timed and reported on one summary line when it returns, on the
+// failure paths as well as the success one, so a fallback to the full query can
+// be attributed to the stage that caused it. The line is not an error: a cold
+// cache or an unsupported change is an expected fallback, and the caller
+// decides how to report it.
+func (p *provider) getGraph(ctx context.Context, req GetResultRequest) (_ *graph.OptimizedGraph, retErr error) {
+	// Resolved only to identify the computed commit in the summary line, so it
+	// is skipped when nothing would log it (no extra git call for callers that
+	// pass no Logger). Best-effort: a failure here must not fail the
+	// incremental path.
+	targetSha := _targetRef
+	if p.logger.Core().Enabled(zap.InfoLevel) {
+		if sha, err := p.git.RevParse(ctx, _targetRef); err == nil {
+			targetSha = sha
+		}
+	}
+
+	overallStart := time.Now()
+	timings := &stepTimings{}
+	defer func() {
+		fields := append([]zap.Field{
+			zap.String("base_sha", req.BaseSha),
+			zap.String("target_ref", _targetRef),
+			zap.String("target_sha", targetSha),
+		}, timings.fields...)
+		fields = append(fields, zap.Duration("total", time.Since(overallStart)))
+		if retErr != nil {
+			fields = append(fields, zap.Error(retErr))
+			p.logger.Info("Incremental graph timings (aborted)", fields...)
+			return
+		}
+		p.logger.Info("Incremental graph timings", fields...)
+	}()
+
+	start := time.Now()
 	baseCommitSecond, err := p.commitTimeSecond(ctx, req.Remote, req.BaseSha)
+	timings.record("resolve_base_commit", start)
 	if err != nil {
 		return nil, err
 	}
 
+	start = time.Now()
 	cacheKey, err := p.cache.FloorKey(ctx, p.namespace, baseCommitSecond)
+	timings.record("cache_floor_key", start)
 	if err != nil {
 		return nil, fmt.Errorf("searching for cached graph: %w", err)
 	}
 	if cacheKey == cache.EmptyKey {
 		return nil, errors.New("no cached graph at or before the base commit")
 	}
+	timings.note(zap.String("cache_base_sha", cacheKey.BaseSha))
+	timings.note(zap.Bool("cache_exact_match", cacheKey.BaseSha == req.BaseSha))
 
 	// Diff from the cached commit to HEAD. The workspace is already at base
 	// plus any change requests, so one range covers the gap to the base
 	// commit and the change requests together. Validate it before downloading
 	// the cached graph so unsupported changes bail out cheaply.
+	start = time.Now()
 	analysis, err := p.analyzer.AnalyzeChange(ctx, &changeanalyzer.AnalyzeChangeRequest{
 		BaseRef:   cacheKey.BaseSha,
-		TargetRef: "HEAD",
+		TargetRef: _targetRef,
 	})
+	timings.record("analyze_change", start)
 	if err != nil {
 		return nil, fmt.Errorf("analyzing changes from %s to HEAD: %w", cacheKey.BaseSha, err)
 	}
+	timings.note(zap.Int("changed_file_count", len(analysis.Changes)))
 	if !isSupportedChangeComplexity(analysis.ChangeComplexity) {
-		return nil, fmt.Errorf("unsupported change complexity from cache %s to HEAD: %v",
-			cacheKey.BaseSha, analysis.ChangeComplexity)
+		return nil, p.unsupportedChangeError(cacheKey.BaseSha, analysis)
 	}
 
 	// Load the cached graph concurrently with the bazel query: it is the most
@@ -223,16 +318,20 @@ func (p *provider) getGraph(ctx context.Context, req GetResultRequest) (*graph.O
 	// early failure does not leave the download running.
 	cacheCtx, cancelCache := context.WithCancel(ctx)
 	defer cancelCache()
-	awaitCache := p.loadCache(cacheCtx, cacheKey)
+	awaitCache := p.loadCache(cacheCtx, cacheKey, timings)
 
 	// Resolve git blob hashes the same way the full-query path does; otherwise
 	// the same source file hashes differently depending on the path taken.
-	knownHashes, err := p.git.FileHashes(ctx, "HEAD")
+	start = time.Now()
+	knownHashes, err := p.git.FileHashes(ctx, _targetRef)
+	timings.record("git_file_hashes", start)
 	if err != nil {
 		return nil, fmt.Errorf("reading file hashes at HEAD: %w", err)
 	}
 
+	start = time.Now()
 	input, err := p.parseChanges(analysis.Changes)
+	timings.record("parse_changes", start)
 	if err != nil {
 		return nil, err
 	}
@@ -241,20 +340,24 @@ func (p *provider) getGraph(ctx context.Context, req GetResultRequest) (*graph.O
 	}
 
 	toQuery := packagesToQuery(input)
+	timings.note(zap.Int("queried_package_count", len(toQuery)))
 	if len(toQuery) == 0 {
 		g, err := awaitCache()
 		if err != nil {
 			return nil, err
 		}
 		p.populateAllTargetsFileHashes(g, knownHashes)
+		timings.note(zap.Int("target_count", len(g.OptimizedTargets)))
 		return g, nil
 	}
 
+	start = time.Now()
 	resp, err := p.bazel.ExecuteQuery(ctx, &bazel.QueryRequest{
 		Query:          strings.Join(toQuery, " + "),
 		StartupOptions: p.cfg.BazelStartupOptions,
 		AdditionalArgs: slices.Concat(_baseQueryArgs, p.cfg.BazelExtraArgs),
 	})
+	timings.record("bazel_query", start)
 	if err == nil && resp.Result == nil {
 		err = errors.New("nil query result")
 	}
@@ -277,38 +380,50 @@ func (p *provider) getGraph(ctx context.Context, req GetResultRequest) (*graph.O
 			UseBzlmod:         p.useBzlmod,
 		},
 	})
-	if err := g.UpdateGraph(ctx, hasher, input); err != nil {
+	start = time.Now()
+	err = g.UpdateGraph(ctx, hasher, input)
+	timings.record("update_graph", start)
+	if err != nil {
 		return nil, fmt.Errorf("updating graph: %w", err)
 	}
 	p.populateAllTargetsFileHashes(g, knownHashes)
+	timings.note(zap.Int("target_count", len(g.OptimizedTargets)))
 	return g, nil
 }
 
 // loadCache starts loading the graph for key in the background and returns a
 // function that waits for it.
-func (p *provider) loadCache(ctx context.Context, key cache.Key) func() (*graph.OptimizedGraph, error) {
+//
+// The wait function records cache_get as the time the load itself took, not
+// the time spent waiting, and must be called from the goroutine that owns
+// timings.
+func (p *provider) loadCache(ctx context.Context, key cache.Key, timings *stepTimings) func() (*graph.OptimizedGraph, error) {
 	type loaded struct {
 		graph *graph.OptimizedGraph
+		dur   time.Duration
 		err   error
 	}
 	ch := make(chan loaded, 1)
+	start := time.Now()
 	go func() {
 		// ITG is best-effort, and a panic here would crash the process because
 		// no caller can recover it. Report it as an error so the orchestrator
 		// falls back to the full query.
 		defer func() {
 			if r := recover(); r != nil {
-				ch <- loaded{err: fmt.Errorf("panic loading cached graph: %v", r)}
+				ch <- loaded{dur: time.Since(start), err: fmt.Errorf("panic loading cached graph: %v", r)}
 			}
 		}()
 		g, err := p.cache.Get(ctx, key)
-		ch <- loaded{graph: g, err: err}
+		ch <- loaded{graph: g, dur: time.Since(start), err: err}
 	}()
 	return func() (*graph.OptimizedGraph, error) {
 		l := <-ch
+		timings.fields = append(timings.fields, zap.Duration("cache_get", l.dur))
 		if l.err != nil {
 			return nil, fmt.Errorf("loading cached graph: %w", l.err)
 		}
+		timings.note(zap.Int("cached_target_count", len(l.graph.OptimizedTargets)))
 		return l.graph, nil
 	}
 }
@@ -319,18 +434,106 @@ func (p *provider) SeedCache(ctx context.Context, req SeedCacheRequest) error {
 	if len(req.Result.Targets) == 0 {
 		return errors.New("SeedCache requires a non-empty Result")
 	}
+
+	overallStart := time.Now()
+	timings := &stepTimings{}
+
+	start := time.Now()
 	commitSecond, err := p.commitTimeSecond(ctx, req.Remote, req.BaseSha)
+	timings.record("resolve_base_commit", start)
 	if err != nil {
 		return err
 	}
 
-	optimized := graph.OptimizeGraph(req.Result.Targets)
-	optimized.AllTargetsFileHashes = req.Result.AllTargetsFileHashes
-	return p.cache.Put(ctx, optimized, cache.Key{
+	key := cache.Key{
 		Remote:               p.namespace,
 		BaseCommitTimeSecond: commitSecond,
 		BaseSha:              req.BaseSha,
-	})
+	}
+
+	start = time.Now()
+	if rp, ok := p.cache.(ResultPutter); ok {
+		err = rp.PutResult(ctx, req.Result, key)
+		timings.record("cache_put_result", start)
+	} else {
+		optimized := graph.OptimizeGraph(req.Result.Targets)
+		optimized.AllTargetsFileHashes = req.Result.AllTargetsFileHashes
+		timings.record("build_graph", start)
+
+		start = time.Now()
+		err = p.cache.Put(ctx, optimized, key)
+		timings.record("cache_put", start)
+	}
+
+	fields := append([]zap.Field{
+		zap.String("base_sha", req.BaseSha),
+		zap.Int("target_count", len(req.Result.Targets)),
+	}, timings.fields...)
+	fields = append(fields, zap.Duration("total", time.Since(overallStart)))
+	p.logger.Info("Incremental cache seed timings", fields...)
+
+	return err
+}
+
+// unsupportedChangeError explains why ITG cannot apply the change from the
+// cached commit. A bare complexity value does not tell an operator which file
+// forced the full query, so the error names the offending paths: extension
+// (.bzl) files for an unclassified change, critical files for a change that
+// needs a full calculation. The "unsupported change complexity from cache"
+// prefix is stable for anything matching on it.
+func (p *provider) unsupportedChangeError(cacheSha string, analysis *changeanalyzer.AnalyzeChangeResponse) error {
+	var (
+		label string
+		want  changeanalyzer.FileCategory
+	)
+	switch analysis.ChangeComplexity {
+	case changeanalyzer.UnknownComplexity:
+		label, want = "extension files", changeanalyzer.ExtensionFile
+	case changeanalyzer.FullCalculationRequired:
+		label, want = "critical files", changeanalyzer.CriticalFile
+	}
+
+	var paths []string
+	if label != "" {
+		for _, change := range analysis.Changes {
+			if p.analyzer.GetFileCategory(change.Path) == want {
+				paths = append(paths, change.Path)
+			}
+		}
+	}
+
+	base := fmt.Sprintf("unsupported change complexity from cache %s to %s: %v", cacheSha, _targetRef, analysis.ChangeComplexity)
+	if len(paths) == 0 {
+		return errors.New(base)
+	}
+	shown := paths
+	if len(shown) > _maxReportedPaths {
+		shown = shown[:_maxReportedPaths]
+	}
+	detail := fmt.Sprintf("%s: %s", label, strings.Join(shown, ", "))
+	if more := len(paths) - len(shown); more > 0 {
+		detail += fmt.Sprintf(" (and %d more)", more)
+	}
+	return fmt.Errorf("%s (%s)", base, detail)
+}
+
+// stepTimings accumulates how long each stage of one call took, so the cost of
+// a computation can be attributed from a single log line instead of by
+// correlating scattered timestamps. Stages that did not run are absent.
+//
+// Not safe for concurrent use; one instance belongs to one call.
+type stepTimings struct {
+	fields []zap.Field
+}
+
+// record notes the time elapsed since start under name.
+func (t *stepTimings) record(name string, start time.Time) {
+	t.fields = append(t.fields, zap.Duration(name, time.Since(start)))
+}
+
+// note adds a non-duration field (a count, a sha) to the summary line.
+func (t *stepTimings) note(field zap.Field) {
+	t.fields = append(t.fields, field)
 }
 
 // commitTimeSecond resolves the commit timestamp of sha, fetching it first if
