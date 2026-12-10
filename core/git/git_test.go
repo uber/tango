@@ -465,6 +465,27 @@ func TestGitPathnames_roundTripAcrossRealGitBoundary(t *testing.T) {
 	require.Equal(t, wantHashPaths, hashPaths, "FileHashes must preserve exact paths")
 }
 
+func TestDiffWithStatus_reportsRenameAsDeleteAndAdd(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "--quiet")
+	runGit(t, repo, "config", "user.email", "tango-test@example.com")
+	runGit(t, repo, "config", "user.name", "Tango Test")
+	runGit(t, repo, "config", "commit.gpgsign", "false")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "old"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "old", "BUILD.bazel"), []byte("filegroup(name = \"x\")\n"), 0o644))
+	runGit(t, repo, "add", "--all")
+	runGit(t, repo, "commit", "--quiet", "-m", "base")
+	runGit(t, repo, "mv", "old", "new")
+	runGit(t, repo, "commit", "--quiet", "-m", "move")
+
+	diff, err := New(repo, zap.NewNop()).DiffWithStatus(t.Context(), "HEAD^", "HEAD")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []DiffEntry{
+		{Status: "D", Path: "old/BUILD.bazel"},
+		{Status: "A", Path: "new/BUILD.bazel"},
+	}, diff)
+}
+
 func TestDiffWithStatus_preservesGeneratedPathnames(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		paths := rapid.SliceOfNDistinct(
