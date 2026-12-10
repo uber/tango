@@ -243,9 +243,14 @@ func (c *impl) SubmoduleUpdate(ctx context.Context) error {
 }
 
 // DiffWithStatus returns the list of changed files with their status between two refs,
-// parsed from `git diff --name-status`. For renames, Path is the destination path.
+// parsed from `git diff --name-status`.
+//
+// Rename detection is off, so a moved file is reported as a deletion of the
+// old path plus an addition of the new one. A rename entry carries a single
+// Path, and dropping the source would hide the old path from callers that
+// need to see it removed.
 func (c *impl) DiffWithStatus(ctx context.Context, baseRef, targetRef string) ([]DiffEntry, error) {
-	out, err := c.Diff(ctx, baseRef, targetRef, "--name-status", "-z")
+	out, err := c.Diff(ctx, baseRef, targetRef, "--name-status", "-z", "--no-renames")
 	if err != nil {
 		return nil, err
 	}
