@@ -468,11 +468,9 @@ func shouldCollapseToBzlmodRepo(target *Target, repo string, fullHashRepos set.S
 // collapsed hash changes on dependency upgrades AND patch content
 // modifications.
 //
-// Every external repo referenced by canonical name (`@@repo//...`) in the
-// query result should have a marker file after bazel query completes.
-// Returns an error if a collapsible repo is missing its marker. Repos
-// referenced by apparent name are resolved through repoMapping and are
-// skipped, not errored, when they have no marker.
+// A repo may have no marker file, for example when Bazel serves it from the
+// repo contents cache. Its targets are left unhashed here so the regular
+// source hashing covers them.
 func HashExternalTargetsBzlmod(targets map[string]*Target, fullHashRepos set.Set[string], excludedRegex []*regexp.Regexp, repoMarkerHashes map[string][]byte, repoMapping map[string]string) error {
 	if len(repoMarkerHashes) == 0 {
 		return nil
@@ -492,10 +490,10 @@ func HashExternalTargetsBzlmod(targets map[string]*Target, fullHashRepos set.Set
 		if !ok {
 			markerHash, hasMarker := repoMarkerHashes[repo]
 			if !hasMarker || len(markerHash) == 0 {
-				if mappedFrom != "" {
-					continue
-				}
-				return fmt.Errorf("bzlmod repo %q has targets in query but no marker file", repo)
+				// Bazel does not write a marker for repos served from the
+				// repo contents cache. Leave the target unhashed so it falls
+				// back to hashing the repo's files like any other source.
+				continue
 			}
 			rh := newHash()
 			rh.Write(markerHash)

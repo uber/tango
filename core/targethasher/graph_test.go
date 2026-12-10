@@ -525,14 +525,15 @@ func TestHashExternalTargetsBzlmod(t *testing.T) {
 		assert.Nil(t, targets["//src:main"].Hash)
 	})
 
-	t.Run("errors on repos without marker", func(t *testing.T) {
+	t.Run("repos without marker are left unhashed for source hashing", func(t *testing.T) {
 		targets := map[string]*Target{
 			"@@no_marker_repo//pkg:file.py": {Name: "@@no_marker_repo//pkg:file.py", RuleType: SourceFileType, External: true},
+			"@@repo_a//pkg:file1.py":        {Name: "@@repo_a//pkg:file1.py", RuleType: SourceFileType, External: true},
 		}
 
-		err := HashExternalTargetsBzlmod(targets, set.NewSet(""), nil, markers, nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "no_marker_repo")
+		require.NoError(t, HashExternalTargetsBzlmod(targets, set.NewSet(""), nil, markers, nil))
+		assert.Nil(t, targets["@@no_marker_repo//pkg:file.py"].Hash)
+		assert.NotNil(t, targets["@@repo_a//pkg:file1.py"].Hash)
 	})
 
 	t.Run("no-op when no markers provided at all", func(t *testing.T) {
