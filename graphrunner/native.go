@@ -110,9 +110,8 @@ func (g *nativeGraphRunner) Compute(ctx context.Context, ws workspace.Workspace)
 		if err != nil {
 			return targethasher.EmptyResult(), fmt.Errorf("read repo marker hashes: %w", err)
 		}
-		if len(repoMarkerHashes) == 0 {
-			return targethasher.EmptyResult(), fmt.Errorf("bzlmod enabled but no repo marker hashes found")
-		}
+		// Markers are optional: repos served from Bazel's repo contents cache
+		// have none, and their targets fall back to source hashing.
 
 		// Query labels use apparent repo names but marker files are keyed by canonical name.
 		mappingStart := time.Now()
