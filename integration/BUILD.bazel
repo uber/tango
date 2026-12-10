@@ -10,6 +10,7 @@ go_test(
         "bzlmod_test.go",
         "integration_test.go",
         "itg_test.go",
+        "stack_test.go",
     ],
     data = glob(["testdata/**"]),
     tags = [

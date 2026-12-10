@@ -18,15 +18,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uber/tango/config"
+	"github.com/uber/tango/core/cachekey"
 	"github.com/uber/tango/core/storage"
 	storagemock "github.com/uber/tango/core/storage/storagemock"
 	"github.com/uber/tango/entity"
+	"github.com/uber/tango/internal/url"
 	orchestratormock "github.com/uber/tango/orchestrator/orchestratormock"
 	"go.uber.org/mock/gomock"
 	"go.uber.org/zap/zaptest"
@@ -114,6 +118,60 @@ func TestGetTargetGraph_TreehashNotFound_NoError(t *testing.T) {
 	}, testRepositoryConfig)
 	require.NoError(t, err)
 	assert.NotEmpty(t, drainGraphReader(t, reader))
+}
+
+func TestGetTargetGraph_DoesNotReusePatchComposedTree(t *testing.T) {
+	requests := []entity.ChangeRequest{
+		{URL: "github://github.com/org/repo/pull/1/1111111111111111111111111111111111111111"},
+		{URL: "github://github.com/org/repo/pull/2/2222222222222222222222222222222222222222"},
+	}
+	for count := 0; count <= len(requests); count++ {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			desc := entity.BuildDescription{BaseSha: "base", ChangeRequests: requests[:count]}
+			repo := config.RepositoryConfig{RepositoryID: "repo"}
+			legacyPath := filepath.Join(repo.RepositoryID, "treehashes", "base-sha-base")
+			if count > 0 {
+				legacyPath += "_request-urls-" + url.GetReqURLsHash(desc.ChangeRequests)
+			}
+			store := storage.NewMemoryStorage()
+			require.NoError(t, store.Put(t.Context(), storage.UploadRequest{Key: legacyPath, Reader: bytes.NewBufferString("old-tree")}))
+			graph := func(label string) entity.GetTargetGraphResponse {
+				return entity.GetTargetGraphResponse{
+					Targets: []entity.OptimizedTarget{{ID: 1, Hash: hashH1}},
+					Metadata: &entity.Metadata{
+						TargetIDMapping: map[int32]string{1: label},
+						RuleTypeMapping: map[int32]string{0: "filegroup"},
+					},
+				}
+			}
+			require.NoError(t, store.Put(t.Context(), storage.UploadRequest{
+				Key:    cachekey.GetTGBGraphByTreeHash(repo.RepositoryID, "old-tree", desc.Strategy, nil),
+				Reader: bytes.NewReader(tgbBlob(t, graph("//:old"))),
+			}))
+			orchestrator := orchestratormock.NewMockOrchestrator(gomock.NewController(t))
+			if count > 0 {
+				orchestrator.EXPECT().GetTargetGraph(gomock.Any(), gomock.Any()).
+					Return(newGraphReader(t, graph("//:new")), nil)
+			}
+			c := NewController(t.Context(), Params{Logger: zaptest.NewLogger(t), Storage: store, Orchestrator: orchestrator})
+			reader, err := c.GetTargetGraph(t.Context(), entity.GetTargetGraphRequest{Build: desc}, repo)
+			require.NoError(t, err)
+			chunks := drainGraphReader(t, reader)
+			var labels []string
+			for _, chunk := range chunks {
+				if chunk.Metadata != nil {
+					for _, label := range chunk.Metadata.TargetIDMapping {
+						labels = append(labels, label)
+					}
+				}
+			}
+			if count == 0 {
+				assert.Equal(t, []string{"//:old"}, labels, "base-only cached graph remains reusable")
+			} else {
+				assert.Equal(t, []string{"//:new"}, labels, "must compute instead of serving old patch-composed content")
+			}
+		})
+	}
 }
 
 // New coverage: io.ReadAll fails on treehash read -> error returned.

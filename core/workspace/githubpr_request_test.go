@@ -50,9 +50,7 @@ func TestGitHubPRRequest_Apply_HeadSHAIsAncestor_Success(t *testing.T) {
 	git := gitmock.NewMockInterface(ctrl)
 	git.EXPECT().Fetch(gomock.Any(), "https://github.com/org/repo", gomock.Any(), gomock.Any()).Return(nil)
 	git.EXPECT().IsAncestor(gomock.Any(), "deadbeef", "pull/123/head").Return(true, nil)
-	git.EXPECT().Diff(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
-	git.EXPECT().ApplyPatch(gomock.Any(), gomock.Any()).Return(nil)
-	git.EXPECT().Commit(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	git.EXPECT().Merge(gomock.Any(), "deadbeef", gomock.Any()).Return(nil)
 	git.EXPECT().SubmoduleUpdate(gomock.Any()).Return(nil)
 	req := newGitHubPRRequest(git, "https://github.com/org/repo", testPR("123", "deadbeef"), "baseRef", zap.NewNop())
 	err := req.Apply(context.Background())
@@ -81,14 +79,12 @@ func TestGitHubPRRequest_Apply_IsAncestorFails_ReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to read PR commit history")
 }
 
-func TestGitHubPRRequest_Apply_DiffsAgainstPinnedHeadSHA(t *testing.T) {
+func TestGitHubPRRequest_Apply_MergesPinnedHeadSHA(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	git := gitmock.NewMockInterface(ctrl)
 	git.EXPECT().Fetch(gomock.Any(), "https://github.com/org/repo", gomock.Any(), gomock.Any()).Return(nil)
 	git.EXPECT().IsAncestor(gomock.Any(), "pinnedsha", "pull/10/head").Return(true, nil)
-	git.EXPECT().Diff(gomock.Any(), "baseRef", "pinnedsha", "--binary", "--merge-base").Return([]byte("patch"), nil)
-	git.EXPECT().ApplyPatch(gomock.Any(), []byte("patch")).Return(nil)
-	git.EXPECT().Commit(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	git.EXPECT().Merge(gomock.Any(), "pinnedsha", "--no-ff", "--no-edit", "--no-gpg-sign", "--strategy=ort", "--message=Applied PR: 10").Return(nil)
 	git.EXPECT().SubmoduleUpdate(gomock.Any()).Return(nil)
 	req := newGitHubPRRequest(git, "https://github.com/org/repo", testPR("10", "pinnedsha"), "baseRef", zap.NewNop())
 	err := req.Apply(context.Background())

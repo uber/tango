@@ -62,6 +62,7 @@ type Interface interface {
 	Fetch(ctx context.Context, remote, ref string, options ...string) error
 	Clone(ctx context.Context, target, destination string, options ...string) error
 	ApplyPatch(ctx context.Context, patch []byte) error
+	Merge(ctx context.Context, ref string, options ...string) error
 	RevParse(ctx context.Context, ref string) (string, error)
 	IsAncestor(ctx context.Context, ancestorRef, descendantRef string) (bool, error)
 	Commit(ctx context.Context, message string, options ...string) error
@@ -186,6 +187,14 @@ func (c *impl) ApplyPatch(ctx context.Context, patch []byte) error {
 	defer cancel()
 	args := []string{"apply", "--3way", "--whitespace", "nowarn", "--index", "-"}
 	return wrapError(ctx, args, c.runner.runWithStdin(ctx, c.directory, "git", patch, args...))
+}
+
+// Merge merges a reference into the checked-out branch.
+func (c *impl) Merge(ctx context.Context, ref string, options ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, _gitTimeout)
+	defer cancel()
+	args := append(append([]string{"merge"}, options...), "--", ref)
+	return wrapError(ctx, args, c.runner.run(ctx, c.directory, "git", args...))
 }
 
 // RevParse returns the revision hash of a reference.
