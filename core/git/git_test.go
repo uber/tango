@@ -15,14 +15,18 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +37,7 @@ import (
 )
 
 type runnerCall struct {
-	kind  string // "run" | "output" | "runWithStdin"
+	kind  string // "run" | "output" | "runWithStdin" | "stream"
 	dir   string
 	name  string
 	args  []string
@@ -70,6 +74,17 @@ func (m *mockRunner) runWithStdin(ctx context.Context, dir string, name string, 
 		return ctx.Err()
 	}
 	return m.err
+}
+
+func (m *mockRunner) stream(ctx context.Context, dir string, name string, args []string, fn func(io.Reader) error) error {
+	m.calls = append(m.calls, runnerCall{kind: "stream", dir: dir, name: name, args: append([]string(nil), args...)})
+	if m.returnCtxErr {
+		return ctx.Err()
+	}
+	if m.err != nil {
+		return m.err
+	}
+	return fn(bytes.NewReader(m.out))
 }
 
 func TestCheckout_wrapsErrTimeoutWhenTimeoutElapses(t *testing.T) {
@@ -414,6 +429,79 @@ func TestDefaultGit_FileHashes(t *testing.T) {
 	}
 }
 
+func TestWalkTree(t *testing.T) {
+	const output = "100644 blob d236\tfile1\x00120000 blob 9bcc\tlink with space\x00160000 commit ab12\tsub\x00" +
+		"100644 blob zz\tbad hex\x00100644 blob d236 no tab\x00100644 blob 0a0b\tnew\nline"
+	want := []TreeEntry{
+		{Path: "file1", Mode: "100644", Hash: []byte{0xd2, 0x36}},
+		{Path: "link with space", Mode: "120000", Hash: []byte{0x9b, 0xcc}},
+		{Path: "sub", Mode: "160000", Hash: []byte{0xab, 0x12}},
+		{Path: "new\nline", Mode: "100644", Hash: []byte{0x0a, 0x0b}},
+	}
+
+	t.Run("passes every well-formed entry in order", func(t *testing.T) {
+		m := &mockRunner{out: []byte(output)}
+		g := &impl{directory: "/repo", runner: m, logger: zap.NewNop()}
+		var got []TreeEntry
+		require.NoError(t, g.WalkTree(context.Background(), "HEAD", func(e TreeEntry) error {
+			got = append(got, e)
+			return nil
+		}))
+		assert.Equal(t, want, got)
+		require.Len(t, m.calls, 1)
+		assert.Equal(t, []string{"ls-tree", "--full-tree", "-r", "-z", "HEAD"}, m.calls[0].args)
+	})
+
+	t.Run("returns the callback error unwrapped and stops", func(t *testing.T) {
+		g := &impl{directory: "/repo", runner: &mockRunner{out: []byte(output)}, logger: zap.NewNop()}
+		stop := errors.New("stop")
+		calls := 0
+		err := g.WalkTree(context.Background(), "HEAD", func(TreeEntry) error {
+			calls++
+			return stop
+		})
+		assert.Same(t, stop, err)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("wraps a git failure", func(t *testing.T) {
+		g := &impl{directory: "/repo", runner: &mockRunner{err: assert.AnError}, logger: zap.NewNop()}
+		err := g.WalkTree(context.Background(), "nosuchref", func(TreeEntry) error { return nil })
+		require.ErrorIs(t, err, assert.AnError)
+		assert.ErrorContains(t, err, "git ls-tree --full-tree -r -z nosuchref")
+	})
+
+	t.Run("rejects a record over the size limit", func(t *testing.T) {
+		long := "100644 blob d236\t" + strings.Repeat("a", _maxTreeRecordBytes)
+		g := &impl{directory: "/repo", runner: &mockRunner{out: []byte(long)}, logger: zap.NewNop()}
+		err := g.WalkTree(context.Background(), "HEAD", func(TreeEntry) error { return nil })
+		require.ErrorIs(t, err, bufio.ErrTooLong)
+	})
+}
+
+func TestWalkTree_realGit(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "--quiet")
+	runGit(t, repo, "config", "user.email", "tango-test@example.com")
+	runGit(t, repo, "config", "user.name", "Tango Test")
+	runGit(t, repo, "config", "commit.gpgsign", "false")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "real"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "real", "f.txt"), []byte("x"), 0o644))
+	require.NoError(t, os.Symlink("real", filepath.Join(repo, "alias")))
+	runGit(t, repo, "add", "--all")
+	runGit(t, repo, "commit", "--quiet", "-m", "init")
+
+	modes := map[string]string{}
+	require.NoError(t, New(repo, zap.NewNop()).WalkTree(t.Context(), "HEAD", func(e TreeEntry) error {
+		modes[e.Path] = e.Mode
+		return nil
+	}))
+	assert.Equal(t, map[string]string{"alias": "120000", "real/f.txt": "100644"}, modes)
+
+	err := New(repo, zap.NewNop()).WalkTree(t.Context(), "nosuchref", func(TreeEntry) error { return nil })
+	require.ErrorIs(t, err, ErrFatal)
+}
+
 func TestGitPathnames_roundTripAcrossRealGitBoundary(t *testing.T) {
 	paths := []string{
 		"file .txt",
@@ -542,4 +630,24 @@ func runGit(t *testing.T, directory string, args ...string) {
 	cmd.Dir = directory
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v: %s", args, output)
+}
+
+// BenchmarkFileHashes_RealRepo lists the tree of the repository named by
+// TANGO_BENCH_REPO at HEAD, e.g. a large monorepo checkout.
+func BenchmarkFileHashes_RealRepo(b *testing.B) {
+	repo := os.Getenv("TANGO_BENCH_REPO")
+	if repo == "" {
+		b.Skip("TANGO_BENCH_REPO not set")
+	}
+	client := New(repo, zap.NewNop())
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		hashes, err := client.FileHashes(b.Context(), "HEAD")
+		require.NoError(b, err)
+		b.ReportMetric(float64(len(hashes)), "files")
+	}
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	b.ReportMetric(float64(mem.Sys)/(1<<20), "go-MiB-from-os")
 }
