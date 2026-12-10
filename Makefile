@@ -133,7 +133,8 @@ clean-proto:
 # Run the Tango server
 run-server:
 	@echo "Running Tango server on port 8081..."
-	@$(BAZEL) run //example:example
+	@$(BAZEL) run //example:example -- \
+		-config "$(abspath $(or $(CONFIG),example/tango-config.yaml))"
 
 # Run get-target-graph via the Tango client
 run-client-get-graph:

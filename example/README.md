@@ -4,7 +4,7 @@ A demonstration server that shows how to run Tango end-to-end. It boots a YARPC/
 
 ## Configuration
 
-The server reads [`tango-config.yaml`](tango-config.yaml). Unknown fields are rejected, so configuration typos fail at startup.
+The server reads the YAML file passed through the `-config` flag (`make run-server` passes [`tango-config.yaml`](tango-config.yaml)). Unknown fields are rejected, so configuration typos fail at startup.
 
 ### Storage
 
@@ -48,6 +48,12 @@ Start the server:
 
 ```bash
 make run-server
+```
+
+Start the server with another config file:
+
+```bash
+make run-server CONFIG=tango.yaml
 ```
 
 Query the target graph at HEAD:
