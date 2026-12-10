@@ -17,9 +17,11 @@ package itg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	buildpb "github.com/bazelbuild/buildtools/build_proto"
@@ -34,6 +36,8 @@ import (
 	"github.com/uber/tango/core/itg/graph"
 	"github.com/uber/tango/core/targethasher"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // fakeCache is a hand-rolled cache.Cache; the cache package ships no mock.
@@ -501,4 +505,190 @@ func TestGetResult(t *testing.T) {
 	got, err := h.provider.GetResult(context.Background(), GetResultRequest{BaseSha: "basesha", Remote: "remote"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"//a:a"}, got.TargetNames)
+}
+
+func TestGetGraph_UnsupportedChangeNamesTheFiles(t *testing.T) {
+	manyBzl := make([]git.DiffEntry, 0, 12)
+	for i := 0; i < 12; i++ {
+		manyBzl = append(manyBzl, git.DiffEntry{Status: "M", Path: fmt.Sprintf("rules/r%02d.bzl", i)})
+	}
+	tests := []struct {
+		name    string
+		changes []git.DiffEntry
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "extension file is named",
+			changes: []git.DiffEntry{
+				{Status: "M", Path: "svc/main.go"},
+				{Status: "M", Path: "rules/defs.bzl"},
+			},
+			want:    []string{"UnknownComplexity", "extension files: rules/defs.bzl"},
+			notWant: []string{"svc/main.go"},
+		},
+		{
+			name:    "critical file is named",
+			changes: []git.DiffEntry{{Status: "M", Path: "MODULE.bazel"}},
+			want:    []string{"FullCalculationRequired", "critical files: MODULE.bazel"},
+		},
+		{
+			name:    "long lists are truncated",
+			changes: manyBzl,
+			want:    []string{"rules/r00.bzl", "rules/r09.bzl", "(and 2 more)"},
+			notWant: []string{"rules/r10.bzl", "rules/r11.bzl"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, config.RepositoryConfig{})
+			h.expectDiff(tt.changes...)
+			_, err := h.getGraph()
+			require.Error(t, err)
+			// The prefix is stable for anything matching on it.
+			assert.Contains(t, err.Error(), "unsupported change complexity from cache cachedsha to HEAD: ")
+			for _, w := range tt.want {
+				assert.Contains(t, err.Error(), w)
+			}
+			for _, nw := range tt.notWant {
+				assert.NotContains(t, err.Error(), nw)
+			}
+		})
+	}
+}
+
+func TestGetGraph_DefaultCriticalPatterns(t *testing.T) {
+	for _, path := range []string{".bazelversion", ".claude/settings.json", "go.mod", "MODULE.bazel.lock"} {
+		t.Run(path, func(t *testing.T) {
+			h := newHarness(t, config.RepositoryConfig{})
+			h.expectDiff(git.DiffEntry{Status: "M", Path: path})
+			_, err := h.getGraph()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "FullCalculationRequired")
+		})
+	}
+}
+
+func TestNew_PatternOverrides(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	g := gitmock.NewMockInterface(ctrl)
+	g.EXPECT().RevParse(gomock.Any(), "basesha^{commit}").Return("basesha", nil).AnyTimes()
+	g.EXPECT().GetCommitTimeSecond(gomock.Any(), "basesha").Return(int64(1000), nil).AnyTimes()
+	g.EXPECT().DiffWithStatus(gomock.Any(), "cachedsha", "HEAD").Return([]git.DiffEntry{{Status: "M", Path: "tools/pin.txt"}}, nil)
+
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "BUILD.bazel"), nil, 0o644))
+	p, err := New(Params{
+		Git:           g,
+		Bazel:         bazelmock.NewMockBazel(ctrl),
+		WorkspacePath: root,
+		Cache: &fakeCache{
+			floorKey: cache.Key{BaseCommitTimeSecond: 900, BaseSha: "cachedsha"},
+			getGraph: graph.OptimizeGraph(map[string]*targethasher.Target{}),
+		},
+		CriticalFilePatterns: []string{`^tools/pin\.txt$`},
+	})
+	require.NoError(t, err)
+
+	_, err = p.GetResult(context.Background(), GetResultRequest{BaseSha: "basesha", Remote: "remote"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "critical files: tools/pin.txt")
+}
+
+func TestGetGraph_LogsTimings(t *testing.T) {
+	newLoggedHarness := func(t *testing.T) (*harness, *observer.ObservedLogs) {
+		h := newHarness(t, config.RepositoryConfig{})
+		core, logs := observer.New(zap.InfoLevel)
+		h.provider.logger = zap.New(core)
+		h.git.EXPECT().RevParse(gomock.Any(), "HEAD").Return("headsha", nil)
+		return h, logs
+	}
+
+	t.Run("success", func(t *testing.T) {
+		h, logs := newLoggedHarness(t)
+		h.expectDiff()
+		h.git.EXPECT().FileHashes(gomock.Any(), "HEAD").Return(nil, nil)
+
+		_, err := h.getGraph()
+		require.NoError(t, err)
+
+		entries := logs.FilterMessage("Incremental graph timings").All()
+		require.Len(t, entries, 1)
+		fields := entries[0].ContextMap()
+		assert.Equal(t, "basesha", fields["base_sha"])
+		assert.Equal(t, "headsha", fields["target_sha"])
+		assert.Equal(t, "cachedsha", fields["cache_base_sha"])
+		assert.Equal(t, false, fields["cache_exact_match"])
+		for _, key := range []string{"resolve_base_commit", "cache_floor_key", "analyze_change", "cache_get", "git_file_hashes", "parse_changes", "total"} {
+			assert.Contains(t, fields, key)
+		}
+		assert.NotContains(t, fields, "error")
+		assert.Empty(t, logs.FilterMessage("Incremental graph timings (aborted)").All())
+	})
+
+	t.Run("aborted names the stage that failed", func(t *testing.T) {
+		h, logs := newLoggedHarness(t)
+		h.expectDiff(git.DiffEntry{Status: "M", Path: "rules/defs.bzl"})
+
+		_, err := h.getGraph()
+		require.Error(t, err)
+
+		entries := logs.FilterMessage("Incremental graph timings (aborted)").All()
+		require.Len(t, entries, 1)
+		fields := entries[0].ContextMap()
+		assert.Contains(t, fields, "analyze_change")
+		assert.EqualValues(t, 1, fields["changed_file_count"])
+		assert.NotContains(t, fields, "cache_get", "the cache load starts only after the change is accepted")
+		assert.Contains(t, fmt.Sprint(fields["error"]), "extension files: rules/defs.bzl")
+	})
+}
+
+// resultCache is a fakeCache that also supports direct Result encoding.
+type resultCache struct {
+	fakeCache
+	putResultCalls int
+	putResultKey   cache.Key
+	putResultErr   error
+}
+
+func (c *resultCache) PutResult(_ context.Context, _ targethasher.Result, key cache.Key) error {
+	c.putResultCalls++
+	c.putResultKey = key
+	return c.putResultErr
+}
+
+func TestSeedCache_UsesResultPutterWhenAvailable(t *testing.T) {
+	result := targethasher.Result{
+		Targets: map[string]*targethasher.Target{"//a:a": {Name: "//a:a", RuleType: "go_library"}},
+	}
+
+	t.Run("skips building the optimized graph", func(t *testing.T) {
+		h := newHarness(t, config.RepositoryConfig{})
+		rc := &resultCache{}
+		h.provider.cache = rc
+
+		require.NoError(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Remote: "remote", Result: result}))
+		assert.Equal(t, 1, rc.putResultCalls)
+		assert.Equal(t, cache.Key{Remote: "repo", BaseCommitTimeSecond: 1000, BaseSha: "basesha"}, rc.putResultKey)
+		assert.Nil(t, rc.putGraph, "Put must not run when PutResult is available")
+	})
+
+	t.Run("propagates the error", func(t *testing.T) {
+		h := newHarness(t, config.RepositoryConfig{})
+		h.provider.cache = &resultCache{putResultErr: errors.New("boom")}
+		require.Error(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Result: result}))
+	})
+
+	t.Run("logs the seed timings", func(t *testing.T) {
+		h := newHarness(t, config.RepositoryConfig{})
+		core, logs := observer.New(zap.InfoLevel)
+		h.provider.logger = zap.New(core)
+		h.provider.cache = &resultCache{}
+
+		require.NoError(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Result: result}))
+		entries := logs.FilterMessage("Incremental cache seed timings").All()
+		require.Len(t, entries, 1)
+		assert.Contains(t, entries[0].ContextMap(), "cache_put_result")
+		assert.False(t, strings.Contains(fmt.Sprint(entries[0].ContextMap()), "build_graph"))
+	})
 }

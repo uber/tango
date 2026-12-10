@@ -15,6 +15,7 @@ go_library(
         "//core/itg/workspaceutils",
         "//core/targethasher",
         "@com_github_bazelbuild_buildtools//build_proto",
+        "@org_uber_go_zap//:zap",
     ],
 )
 
@@ -35,5 +36,7 @@ go_test(
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@org_uber_go_mock//gomock",
+        "@org_uber_go_zap//:zap",
+        "@org_uber_go_zap//zaptest/observer",
     ],
 )
