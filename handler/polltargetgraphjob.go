@@ -36,7 +36,7 @@ func (h *handler) PollTargetGraphJob(ctx context.Context, request *pb.PollJobReq
 	}
 	e := h.emitter.Tagged(map[string]string{metrics.TagRepo: repo})
 	defer func() {
-		metrics.BeginAt(e, opPollTargetGraphJob, metrics.SlowDurationBuckets, start).Complete(retErr)
+		metrics.BeginAt(e, opPollTargetGraphJob, metrics.FastDurationBuckets, start).Complete(retErr)
 		if retErr != nil {
 			logRPCError(h.logger, "PollTargetGraphJob failed", retErr, zap.String("repository", repo), zap.String("job_token", request.GetToken()))
 			retErr = toWireError(retErr)
