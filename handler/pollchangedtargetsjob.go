@@ -18,6 +18,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/uber/tango/entity"
 	"github.com/uber/tango/mapper/proto"
 	"github.com/uber/tango/observability/metrics"
 	pb "github.com/uber/tango/tangopb"
@@ -27,6 +28,9 @@ import (
 func (h *handler) PollChangedTargetsJob(ctx context.Context, request *pb.PollJobRequest) (_ *pb.PollChangedTargetsJobResponse, retErr error) {
 	start := time.Now()
 	status, chunks, err := h.controller.PollChangedTargetsJob(ctx, request.GetToken())
+	if err == nil && status.State == entity.JobStateFailed {
+		err = status.Err()
+	}
 	repo := status.RepositoryID
 	if repo == "" {
 		repo = unknownRepositoryMetricLabel
