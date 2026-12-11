@@ -36,7 +36,7 @@ const (
 // SubmitChangedTargetsJob starts a GetChangedTargets job unless one is already active.
 func (c *controller) SubmitChangedTargetsJob(ctx context.Context, request entity.GetChangedTargetsRequest, repoCfg config.RepositoryConfig) (string, entity.JobStatus, error) {
 	token := cachekey.GetChangedTargetsJobToken(request.First, request.Second, request.ExcludeFilesRegex, request.BypassCache)
-	return c.submitJob(ctx, token, cachekey.GetChangedTargetsJobPath(token), repoCfg.RepositoryID, request.BypassCache,
+	return c.submitJob(ctx, opChangedTargetsJob, token, cachekey.GetChangedTargetsJobPath(token), repoCfg.RepositoryID, request.BypassCache,
 		func(ctx context.Context, logger *zap.Logger) (string, error) {
 			return c.computeChangedTargets(ctx, logger, request, repoCfg)
 		})
