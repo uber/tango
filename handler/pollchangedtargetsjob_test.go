@@ -54,15 +54,17 @@ func TestPollChangedTargetsJob(t *testing.T) {
 		status   entity.JobStatus
 		err      error
 		want     *pb.JobStatus
+		wantErr  bool
 		wantCode pb.ErrorCode
 	}{
 		{name: "running returns the status only", status: entity.JobStatus{State: entity.JobStateRunning}, want: &pb.JobStatus{State: pb.JOB_STATE_RUNNING}},
 		{
-			name:   "failed returns the error in the status",
-			status: entity.JobStatus{State: entity.JobStateFailed, ErrorCode: tangoerrors.ErrorUser, ErrorMessage: "bad revision"},
-			want:   &pb.JobStatus{State: pb.JOB_STATE_FAILED, Error: &pb.TangoError{Code: pb.ERROR_USER, Message: "bad revision"}},
+			name:     "failed job returns its error",
+			status:   entity.JobStatus{State: entity.JobStateFailed, ErrorCode: tangoerrors.ErrorUser, ErrorMessage: "bad revision"},
+			wantErr:  true,
+			wantCode: pb.ERROR_USER,
 		},
-		{name: "controller error", err: tangoerrors.NewUser(errors.New("unknown token")), wantCode: pb.ERROR_USER},
+		{name: "controller error", err: tangoerrors.NewUser(errors.New("unknown token")), wantErr: true, wantCode: pb.ERROR_USER},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,7 +73,7 @@ func TestPollChangedTargetsJob(t *testing.T) {
 			h := New(Params{Logger: zaptest.NewLogger(t), RepoConfig: allowAnyRepositoryConfigProvider{}, Controller: ctrl})
 
 			resp, err := h.PollChangedTargetsJob(t.Context(), &pb.PollJobRequest{Token: "token"})
-			if tc.err != nil {
+			if tc.wantErr {
 				require.Error(t, err)
 				assert.Equal(t, tc.wantCode, wireErrorCode(t, err))
 				return

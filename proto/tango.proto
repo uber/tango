@@ -255,14 +255,11 @@ enum JobState {
     JOB_STATE_INVALID = 0;
     JOB_STATE_RUNNING = 1;
     JOB_STATE_COMPLETED = 2;
-    JOB_STATE_FAILED = 3;
 }
 
 // JobStatus is the status of an asynchronous job.
 message JobStatus {
     JobState state = 1;
-    // Set only when state is JOB_STATE_FAILED.
-    TangoError error = 2;
 }
 
 // SubmitJobResponse is the token of the job and its status after the submit.
@@ -309,12 +306,12 @@ service Tango {
     // Start a GetTargetGraph job unless one is already active.
     rpc SubmitTargetGraphJob(GetTargetGraphRequest) returns (SubmitJobResponse) {}
 
-    // Return the job status and, after COMPLETED, the target graph.
+    // Return the job status and, after COMPLETED, the target graph. A failed job returns its error.
     rpc PollTargetGraphJob(PollJobRequest) returns (PollTargetGraphJobResponse) {}
 
     // Start a GetChangedTargets job unless one is already active.
     rpc SubmitChangedTargetsJob(GetChangedTargetsRequest) returns (SubmitJobResponse) {}
 
-    // Return the job status and, after COMPLETED, the changed targets.
+    // Return the job status and, after COMPLETED, the changed targets. A failed job returns its error.
     rpc PollChangedTargetsJob(PollJobRequest) returns (PollChangedTargetsJobResponse) {}
 }
