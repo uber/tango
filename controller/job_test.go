@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uber-go/tally"
 
 	tangoerrors "github.com/uber/tango/core/errors"
 	"github.com/uber/tango/core/storage"
@@ -33,6 +34,7 @@ import (
 )
 
 const (
+	testJobOp    = "test_job"
 	testJobToken = "token"
 	testJobKey   = "jobs/test/token"
 	testJobRepo  = "repo"
@@ -74,7 +76,7 @@ func TestSubmitJob_ExistingStatus(t *testing.T) {
 			c := newJobTestController(t, context.Background(), st, nil)
 			require.NoError(t, c.jobStorage.Put(t.Context(), testJobKey, tc.status))
 
-			token, status, err := c.submitJob(t.Context(), testJobToken, testJobKey, testJobRepo, tc.bypassCache,
+			token, status, err := c.submitJob(t.Context(), testJobOp, testJobToken, testJobKey, testJobRepo, tc.bypassCache,
 				func(context.Context, *zap.Logger) (string, error) {
 					if !tc.starts {
 						t.Error("submit must not start a new computation")
@@ -93,7 +95,7 @@ func TestRunJob(t *testing.T) {
 
 	t.Run("success writes COMPLETED", func(t *testing.T) {
 		c := newJobTestController(t, context.Background(), storage.NewMemoryStorage(), nil)
-		c.runJob(zaptest.NewLogger(t), testJobKey, runningStatus,
+		c.runJob(zaptest.NewLogger(t), testJobOp, testJobKey, runningStatus,
 			func(context.Context, *zap.Logger) (string, error) { return "result", nil })
 
 		got, err := c.jobStorage.Get(t.Context(), testJobKey)
@@ -105,7 +107,7 @@ func TestRunJob(t *testing.T) {
 
 	t.Run("compute error writes FAILED", func(t *testing.T) {
 		c := newJobTestController(t, context.Background(), storage.NewMemoryStorage(), nil)
-		c.runJob(zaptest.NewLogger(t), testJobKey, runningStatus,
+		c.runJob(zaptest.NewLogger(t), testJobOp, testJobKey, runningStatus,
 			func(context.Context, *zap.Logger) (string, error) {
 				return "", tangoerrors.NewUser(errors.New("bad request"))
 			})
@@ -122,7 +124,7 @@ func TestRunJob(t *testing.T) {
 			Storage:    storage.NewMemoryStorage(),
 			JobTimeout: 50 * time.Millisecond,
 		}).(*controller)
-		c.runJob(zaptest.NewLogger(t), testJobKey, runningStatus,
+		c.runJob(zaptest.NewLogger(t), testJobOp, testJobKey, runningStatus,
 			func(ctx context.Context, _ *zap.Logger) (string, error) {
 				<-ctx.Done()
 				return "", ctx.Err()
@@ -132,4 +134,17 @@ func TestRunJob(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, entity.JobStateFailed, got.State)
 	})
+}
+
+func TestRunJob_DurationMetric(t *testing.T) {
+	scope := tally.NewTestScope("", nil)
+	c := NewController(context.Background(), Params{
+		Logger:  zaptest.NewLogger(t),
+		Storage: storage.NewMemoryStorage(),
+		Scope:   scope,
+	}).(*controller)
+	c.runJob(zaptest.NewLogger(t), testJobOp, testJobKey, entity.JobStatus{State: entity.JobStateRunning, RepositoryID: testJobRepo},
+		func(context.Context, *zap.Logger) (string, error) { return "result", nil })
+
+	assert.Contains(t, scope.Snapshot().Histograms(), "controller.test_job.duration+repo=repo")
 }
