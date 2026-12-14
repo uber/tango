@@ -13,10 +13,10 @@ Today, each Tango RPC holds the connection open until the full target graph or c
 
 1. `GetTargetGraph` and `GetChangedTargets` each get a submit RPC and a poll RPC. The submit RPC reuses the existing request message. The poll RPC takes the token and an optional `OutputConfig`. The existing synchronous RPCs keep their current behavior.
 2. Each request maps to a **token**. The token is a deterministic hash of the build descriptions, the extra exclusion regexes, and `bypass_cache`. So a `bypass_cache` job and a normal job of the same request are separate jobs. The token excludes `output_config`, because it does not change the computed result. The submit returns the token, and the client polls with it. The token is part of the storage key of the job status. Tango adds the token as a `job_token` field to the log lines of each submit, poll, and job run, so we can find the token when debugging a request.
-3. A job has one of three states: `RUNNING`, `COMPLETED`, or `FAILED`.
+3. A job has one of three states: `RUNNING`, `COMPLETED`, or `FAILED`. A poll of a `FAILED` job returns the error of the job as an RPC error, like the synchronous RPCs, so the wire `JobState` has only `RUNNING` and `COMPLETED`.
 4. For a normal job, a submit after the job completes returns `COMPLETED` at once, if the result is still in storage. If the result is gone, the submit starts a new job. For a `bypass_cache` job, each submit after the job finishes computes again. If the result is missing, poll returns a not-found error.
 5. The submit RPC starts a failed job again, so the client retries a failure with a new submit.
-6. The poll RPC only reads. It never starts work. It returns the job status and, after `COMPLETED`, the result. When the job completes, the job writes the storage key of the result into the job status. So poll reads the result directly, and it does not look up the treehash of the request again. An unknown token reads as not found.
+6. The poll RPC only reads. It never starts work. It returns the job status and, after `COMPLETED`, the result. For a `FAILED` job, it returns the error of the job, classified by its error code. When the job completes, the job writes the storage key of the result into the job status. So poll reads the result directly, and it does not look up the treehash of the request again. An unknown token reads as not found.
 7. The job timeout is the `service.job_timeout` config, with a default of 20 minutes. The deadline of the submit request does not set the job timeout, because the submit RPC returns at once and the job runs much longer.
 8. A running job renews its status once per heartbeat interval. The interval is the `service.job_heartbeat_interval` config, with a default of 5 seconds. A `RUNNING` status that has not changed for 3 intervals has no live worker. The limit of 3 intervals lets a live job miss one heartbeat when its storage writes are slow, because each write can take up to one interval. Poll returns an error for such a job, and a new submit starts a new job. This releases a job whose process stopped or crashed, and Tango needs no shutdown hook for it.
 9. One goroutine writes the status of a job after the submit. It writes the heartbeats and the final status, so a late heartbeat cannot overwrite `COMPLETED` or `FAILED`.
@@ -24,7 +24,7 @@ Today, each Tango RPC holds the connection open until the full target graph or c
 
 ## Wire contract
 
-The submit RPC returns the token and the job status after the submit. The poll RPC returns one message. The message always has the `JobStatus`. If the state is `COMPLETED`, the message also has the full result. For all other states, it has only the `JobStatus`.
+The submit RPC returns the token and the job status after the submit. The poll RPC returns one message. The message always has the `JobStatus`. If the state is `COMPLETED`, the message also has the full result. If the state is `RUNNING`, it has only the `JobStatus`. If the job failed, the poll RPC returns the error of the job as an RPC error with a `TangoError` detail, like the synchronous RPCs.
 
 The poll RPCs return one message and do not stream like the synchronous RPCs. One message is easier for the client to use. A streamed result needs the client to merge the chunks before it can use them. If a stream fails midway, the client cannot use the partial result, so it must retry. A unary call that fails also needs a retry, so unary loses nothing here. The cost is the message size. In TerraBlob, the biggest TGB graphs are about 148 MB, and the biggest changed-targets blobs are about 794 MB. These sizes come from samples of the blobs that Tango wrote from 2026-08-10 to 2026-10-09. The wire size is smaller: the largest that we measured was 436 MB. This fits under the protobuf limit of 2 GiB, but each client must raise its receive limit above the 64 MiB default.
 
@@ -33,13 +33,10 @@ enum JobState {
     JOB_STATE_INVALID = 0;
     JOB_STATE_RUNNING = 1;
     JOB_STATE_COMPLETED = 2;
-    JOB_STATE_FAILED = 3;
 }
 
 message JobStatus {
     JobState state = 1;
-    // Set only when state is JOB_STATE_FAILED.
-    TangoError error = 2;
 }
 
 message SubmitJobResponse {
@@ -78,7 +75,7 @@ service Tango {
 |---|---|---|
 | `RUNNING` | A worker is computing the result. | None |
 | `COMPLETED` | The result is available. | Full result in the same message |
-| `FAILED` | The computation failed. | `TangoError` with the classified error code |
+| `FAILED` | The computation failed. | None: the poll RPC returns the error of the job, with its classified error code |
 
 A changed-targets job stays `RUNNING` while its graph jobs run. It becomes `FAILED` if one of its graph jobs fails.
 

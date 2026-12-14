@@ -29,7 +29,7 @@ import (
 // SubmitTargetGraphJob starts a GetTargetGraph job unless one is already active.
 func (c *controller) SubmitTargetGraphJob(ctx context.Context, request entity.GetTargetGraphRequest, repoCfg config.RepositoryConfig) (string, entity.JobStatus, error) {
 	token := cachekey.GetTargetGraphJobToken(request)
-	return c.submitJob(ctx, token, cachekey.GetTargetGraphJobPath(token), repoCfg.RepositoryID, request.BypassCache,
+	return c.submitJob(ctx, opTargetGraphJob, token, cachekey.GetTargetGraphJobPath(token), repoCfg.RepositoryID, request.BypassCache,
 		func(ctx context.Context, _ *zap.Logger) (string, error) {
 			return c.computeTargetGraph(ctx, request, repoCfg.RepositoryID)
 		})

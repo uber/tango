@@ -23,6 +23,7 @@ import (
 	tangoerrors "github.com/uber/tango/core/errors"
 	"github.com/uber/tango/core/storage"
 	"github.com/uber/tango/entity"
+	"github.com/uber/tango/observability/metrics"
 	"go.uber.org/zap"
 )
 
@@ -37,7 +38,7 @@ func (c *controller) isJobStale(status entity.JobStatus) bool {
 	return status.State == entity.JobStateRunning && time.Since(status.LastUpdated) > 3*c.jobHeartbeatInterval
 }
 
-func (c *controller) submitJob(ctx context.Context, token, key, repositoryID string, bypassCache bool, compute func(context.Context, *zap.Logger) (string, error)) (string, entity.JobStatus, error) {
+func (c *controller) submitJob(ctx context.Context, op, token, key, repositoryID string, bypassCache bool, compute func(context.Context, *zap.Logger) (string, error)) (string, entity.JobStatus, error) {
 	logger := c.logger.With(zap.String("repository", repositoryID), zap.String("job_token", token))
 	status, err := c.jobStorage.Get(ctx, key)
 	switch {
@@ -63,7 +64,7 @@ func (c *controller) submitJob(ctx context.Context, token, key, repositoryID str
 		return "", entity.JobStatus{}, fmt.Errorf("write job status: %w", err)
 	}
 	logger.Info("Job submitted")
-	go c.runJob(logger, key, runningStatus, compute)
+	go c.runJob(logger, op, key, runningStatus, compute)
 	return token, runningStatus, nil
 }
 
@@ -72,7 +73,8 @@ type jobOutcome struct {
 	err       error
 }
 
-func (c *controller) runJob(logger *zap.Logger, key string, runningStatus entity.JobStatus, compute func(context.Context, *zap.Logger) (string, error)) {
+func (c *controller) runJob(logger *zap.Logger, op, key string, runningStatus entity.JobStatus, compute func(context.Context, *zap.Logger) (string, error)) {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(c.appCtx, c.jobTimeout)
 	defer cancel()
 	done := make(chan jobOutcome, 1)
@@ -90,16 +92,19 @@ func (c *controller) runJob(logger *zap.Logger, key string, runningStatus entity
 				logger.Warn("Failed to renew job status", zap.Error(err))
 			}
 		case o := <-done:
-			c.finishJob(ctx, logger, key, runningStatus.RepositoryID, o)
+			c.finishJob(ctx, logger, op, key, runningStatus.RepositoryID, start, o)
 			return
 		case <-ctx.Done():
-			c.finishJob(ctx, logger, key, runningStatus.RepositoryID, jobOutcome{err: context.Cause(ctx)})
+			c.finishJob(ctx, logger, op, key, runningStatus.RepositoryID, start, jobOutcome{err: context.Cause(ctx)})
 			return
 		}
 	}
 }
 
-func (c *controller) finishJob(ctx context.Context, logger *zap.Logger, key, repositoryID string, o jobOutcome) {
+func (c *controller) finishJob(ctx context.Context, logger *zap.Logger, op, key, repositoryID string, start time.Time, o jobOutcome) {
+	c.emitter.Tagged(map[string]string{metrics.TagRepo: repositoryID}).
+		DurationHistogram(op, "duration", metrics.SlowDurationBuckets).
+		RecordDuration(time.Since(start))
 	final := entity.JobStatus{State: entity.JobStateCompleted, RepositoryID: repositoryID, ResultKey: o.resultKey}
 	if o.err != nil {
 		final = entity.JobStatus{

@@ -15,11 +15,13 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -33,6 +35,9 @@ import (
 const (
 	// TODO: Make this configurable
 	_gitTimeout = 10 * time.Minute
+
+	// _maxTreeRecordBytes bounds one ls-tree record, far above any real path.
+	_maxTreeRecordBytes = 64 * 1024
 )
 
 // ErrFatal is returned (wrapped) when a git command exits with a fatal (128)
@@ -54,6 +59,17 @@ type DiffEntry struct {
 	Path string
 }
 
+// TreeEntry is one entry of a recursive `git ls-tree` listing.
+type TreeEntry struct {
+	// Path is the repository-relative path of the entry.
+	Path string
+	// Mode is git's octal file mode, e.g. "100644" for a regular file or
+	// "120000" for a symlink.
+	Mode string
+	// Hash is the object hash of the entry.
+	Hash []byte
+}
+
 // Interface defines the interface to execute git commands
 type Interface interface {
 	Checkout(ctx context.Context, ref string, options ...string) error
@@ -68,6 +84,10 @@ type Interface interface {
 	Commit(ctx context.Context, message string, options ...string) error
 	SubmoduleUpdate(ctx context.Context) error
 	FileHashes(ctx context.Context, ref string) (map[string][]byte, error)
+	// WalkTree calls fn for every entry of the tree at ref, as listed by
+	// `git ls-tree -r`, without holding the whole listing in memory. It
+	// stops at the first error fn returns and returns that error.
+	WalkTree(ctx context.Context, ref string, fn func(TreeEntry) error) error
 	GetCommitTimeSecond(ctx context.Context, ref string) (int64, error)
 }
 
@@ -291,37 +311,76 @@ func (c *impl) GetCommitTimeSecond(ctx context.Context, ref string) (int64, erro
 
 // FileHashes gets a mapping of files to their hashes based on `git ls-tree --full-tree -r <ref>`.
 func (c *impl) FileHashes(ctx context.Context, ref string) (map[string][]byte, error) {
+	fileHashes := make(map[string][]byte)
+	err := c.WalkTree(ctx, ref, func(e TreeEntry) error {
+		fileHashes[e.Path] = e.Hash
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fileHashes, nil
+}
+
+// WalkTree calls fn for every entry of the tree at ref, parsed from
+// `git ls-tree --full-tree -r -z <ref>`. Records git prints in an unexpected
+// format are skipped with a warning.
+func (c *impl) WalkTree(ctx context.Context, ref string, fn func(TreeEntry) error) error {
 	ctx, cancel := context.WithTimeout(ctx, _gitTimeout)
 	defer cancel()
 	args := []string{"ls-tree", "--full-tree", "-r", "-z", ref}
-	out, err := c.runner.output(ctx, c.directory, "git", args...)
-	if err != nil {
-		return nil, wrapError(ctx, args, err)
+	var fnErr error
+	err := c.runner.stream(ctx, c.directory, "git", args, func(r io.Reader) error {
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(nil, _maxTreeRecordBytes)
+		scanner.Split(splitNUL)
+		for scanner.Scan() {
+			entry, ok := c.parseTreeRecord(scanner.Bytes())
+			if !ok {
+				continue
+			}
+			if fnErr = fn(entry); fnErr != nil {
+				return fnErr
+			}
+		}
+		return scanner.Err()
+	})
+	if fnErr != nil {
+		return fnErr
 	}
+	return wrapError(ctx, args, err)
+}
 
-	fileHashes := make(map[string][]byte)
-	for _, record := range bytes.Split(out, []byte{0}) {
-		if len(record) == 0 {
-			continue
-		}
-		fields := bytes.SplitN(record, []byte{'\t'}, 2)
-		if len(fields) != 2 {
-			c.logger.Warn("skipping ls-tree record due to unexpected format", zap.ByteString("record", record))
-			continue
-		}
-		metadata := strings.Fields(string(fields[0]))
-		if len(metadata) < 3 {
-			c.logger.Warn("skipping ls-tree record due to unexpected metadata", zap.ByteString("record", record))
-			continue
-		}
-		hash, err := hex.DecodeString(metadata[2])
-		if err != nil {
-			c.logger.Warn("skipping ls-tree record due to parsing error", zap.ByteString("record", record), zap.Error(err))
-			continue
-		}
-		fileHashes[string(fields[1])] = hash
+func (c *impl) parseTreeRecord(record []byte) (TreeEntry, bool) {
+	if len(record) == 0 {
+		return TreeEntry{}, false
 	}
-	return fileHashes, nil
+	meta, path, ok := bytes.Cut(record, []byte{'\t'})
+	if !ok {
+		c.logger.Warn("skipping ls-tree record due to unexpected format", zap.ByteString("record", record))
+		return TreeEntry{}, false
+	}
+	metadata := strings.Fields(string(meta))
+	if len(metadata) < 3 {
+		c.logger.Warn("skipping ls-tree record due to unexpected metadata", zap.ByteString("record", record))
+		return TreeEntry{}, false
+	}
+	hash, err := hex.DecodeString(metadata[2])
+	if err != nil {
+		c.logger.Warn("skipping ls-tree record due to parsing error", zap.ByteString("record", record), zap.Error(err))
+		return TreeEntry{}, false
+	}
+	return TreeEntry{Path: string(path), Mode: metadata[0], Hash: hash}, true
+}
+
+func splitNUL(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, 0); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // commandRunner abstracts command execution for testability.
@@ -329,6 +388,9 @@ type commandRunner interface {
 	run(ctx context.Context, dir string, name string, args ...string) error
 	output(ctx context.Context, dir string, name string, args ...string) ([]byte, error)
 	runWithStdin(ctx context.Context, dir string, name string, stdin []byte, args ...string) error
+	// stream runs the command and hands its stdout to fn as it is produced.
+	// An error from fn stops the command and is returned as is.
+	stream(ctx context.Context, dir string, name string, args []string, fn func(io.Reader) error) error
 }
 
 type osExecRunner struct{}
@@ -361,4 +423,32 @@ func (r *osExecRunner) runWithStdin(ctx context.Context, dir string, name string
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+func (r *osExecRunner) stream(ctx context.Context, dir string, name string, args []string, fn func(io.Reader) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := execcmd.CommandContext(ctx, name, args...)
+	if errors.Is(cmd.Err, exec.ErrDot) {
+		cmd.Err = nil
+	}
+	cmd.Dir = dir
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	fnErr := fn(stdout)
+	if fnErr != nil {
+		cancel()
+	} else {
+		_, _ = io.Copy(io.Discard, stdout)
+	}
+	waitErr := cmd.Wait()
+	if fnErr != nil {
+		return fnErr
+	}
+	return waitErr
 }

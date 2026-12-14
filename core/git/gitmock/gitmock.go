@@ -258,3 +258,17 @@ func (mr *MockInterfaceMockRecorder) SubmoduleUpdate(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmoduleUpdate", reflect.TypeOf((*MockInterface)(nil).SubmoduleUpdate), ctx)
 }
+
+// WalkTree mocks base method.
+func (m *MockInterface) WalkTree(ctx context.Context, ref string, fn func(git.TreeEntry) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WalkTree", ctx, ref, fn)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WalkTree indicates an expected call of WalkTree.
+func (mr *MockInterfaceMockRecorder) WalkTree(ctx, ref, fn any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WalkTree", reflect.TypeOf((*MockInterface)(nil).WalkTree), ctx, ref, fn)
+}

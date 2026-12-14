@@ -18,4 +18,8 @@ package controller
 const (
 	opGetTargetGraph    = "get_target_graph"
 	opGetChangedTargets = "get_changed_targets"
+
+	// Async jobs, named after the Submit*Job method that starts them.
+	opTargetGraphJob    = "target_graph_job"
+	opChangedTargetsJob = "changed_targets_job"
 )

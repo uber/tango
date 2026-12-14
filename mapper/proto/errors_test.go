@@ -86,11 +86,6 @@ func TestJobStatusToProto(t *testing.T) {
 	}{
 		{name: "running", status: entity.JobStatus{State: entity.JobStateRunning}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_RUNNING}},
 		{name: "completed", status: entity.JobStatus{State: entity.JobStateCompleted, ResultKey: "key"}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_COMPLETED}},
-		{
-			name:   "failed",
-			status: entity.JobStatus{State: entity.JobStateFailed, ErrorCode: tangoerrors.ErrorUser, ErrorMessage: "bad revision"},
-			want:   &tangopb.JobStatus{State: tangopb.JOB_STATE_FAILED, Error: &tangopb.TangoError{Code: tangopb.ERROR_USER, Message: "bad revision"}},
-		},
 		{name: "invalid", status: entity.JobStatus{}, want: &tangopb.JobStatus{State: tangopb.JOB_STATE_INVALID}},
 	}
 
