@@ -116,6 +116,11 @@ func (h *harness) expectDiff(entries ...git.DiffEntry) {
 	h.git.EXPECT().DiffWithStatus(gomock.Any(), "cachedsha", "HEAD").Return(entries, nil)
 }
 
+func (h *harness) expectOnMain(onMain bool) {
+	h.git.EXPECT().Fetch(gomock.Any(), "origin", "main", "--no-tags").Return(nil)
+	h.git.EXPECT().IsAncestor(gomock.Any(), "basesha", "origin/main").Return(onMain, nil)
+}
+
 func TestNew(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valid := Params{
@@ -341,6 +346,7 @@ func TestSeedCache(t *testing.T) {
 
 	t.Run("stores the graph under the base commit", func(t *testing.T) {
 		h := newHarness(t, config.RepositoryConfig{})
+		h.expectOnMain(true)
 		err := h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Remote: "remote", Result: result})
 		require.NoError(t, err)
 		assert.Equal(t, cache.Key{Remote: "repo", BaseCommitTimeSecond: 1000, BaseSha: "basesha"}, h.cache.putKey)
@@ -348,8 +354,24 @@ func TestSeedCache(t *testing.T) {
 		assert.Equal(t, result.AllTargetsFileHashes, h.cache.putGraph.AllTargetsFileHashes)
 	})
 
+	t.Run("skips a commit that is not on main", func(t *testing.T) {
+		h := newHarness(t, config.RepositoryConfig{})
+		h.expectOnMain(false)
+		err := h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Result: result})
+		require.Error(t, err)
+		assert.Nil(t, h.cache.putGraph)
+	})
+
+	t.Run("skips when main cannot be fetched", func(t *testing.T) {
+		h := newHarness(t, config.RepositoryConfig{})
+		h.git.EXPECT().Fetch(gomock.Any(), "origin", "main", "--no-tags").Return(errors.New("offline"))
+		require.Error(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Result: result}))
+		assert.Nil(t, h.cache.putGraph)
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		h := newHarness(t, config.RepositoryConfig{})
+		h.expectOnMain(true)
 		h.cache.putErr = errors.New("boom")
 		require.Error(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha", Result: result}))
 		require.Error(t, h.provider.SeedCache(context.Background(), SeedCacheRequest{BaseSha: "basesha"}))
