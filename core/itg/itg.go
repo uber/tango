@@ -45,6 +45,11 @@ import (
 	"github.com/uber/tango/core/targethasher"
 )
 
+const (
+	_remoteName = "origin"
+	_mainBranch = "main"
+)
+
 // File-classification patterns. A .bzl file is classified by the analyzer as
 // an extension file, which is an unsupported complexity: a .bzl edit can
 // affect every package that loads it, so it always requires a full query.
@@ -323,6 +328,9 @@ func (p *provider) SeedCache(ctx context.Context, req SeedCacheRequest) error {
 	if err != nil {
 		return err
 	}
+	if err := p.requireOnMain(ctx, req.BaseSha); err != nil {
+		return err
+	}
 
 	optimized := graph.OptimizeGraph(req.Result.Targets)
 	optimized.AllTargetsFileHashes = req.Result.AllTargetsFileHashes
@@ -331,6 +339,23 @@ func (p *provider) SeedCache(ctx context.Context, req SeedCacheRequest) error {
 		BaseCommitTimeSecond: commitSecond,
 		BaseSha:              req.BaseSha,
 	})
+}
+
+// requireOnMain errors unless sha is in main's history. The request's branch
+// label is not trusted: a graph of a personal-branch commit stored as a base
+// candidate makes later diffs from it fail on agents that lack the commit.
+func (p *provider) requireOnMain(ctx context.Context, sha string) error {
+	if err := p.git.Fetch(ctx, _remoteName, _mainBranch, "--no-tags"); err != nil {
+		return fmt.Errorf("fetching %s/%s: %w", _remoteName, _mainBranch, err)
+	}
+	onMain, err := p.git.IsAncestor(ctx, sha, _remoteName+"/"+_mainBranch)
+	if err != nil {
+		return fmt.Errorf("checking %s is on %s: %w", sha, _mainBranch, err)
+	}
+	if !onMain {
+		return fmt.Errorf("commit %s is not on %s, not caching its graph", sha, _mainBranch)
+	}
+	return nil
 }
 
 // commitTimeSecond resolves the commit timestamp of sha, fetching it first if
