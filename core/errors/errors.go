@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrs "errors"
 
+	"go.uber.org/yarpc/yarpcerrors"
 	"go.uber.org/zap"
 )
 
@@ -84,11 +85,12 @@ func newError(err error, code ErrorCode) error {
 }
 
 // GetErrorCode extracts the ErrorCode from err.
-// If err is context.Canceled, ErrorCancelled is returned.
+// If err is context.Canceled or a YARPC status with CodeCancelled, ErrorCancelled is returned.
 // If err wraps a TangoError, its code is returned.
 // Otherwise ErrorInfra is returned, since an unclassified error is treated as an infra failure.
 func GetErrorCode(err error) ErrorCode {
-	if stderrs.Is(err, context.Canceled) {
+	// A client cancel on a stream surfaces as a YARPC status that does not wrap context.Canceled.
+	if stderrs.Is(err, context.Canceled) || yarpcerrors.FromError(err).Code() == yarpcerrors.CodeCancelled {
 		return ErrorCancelled
 	}
 
