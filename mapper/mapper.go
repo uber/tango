@@ -29,6 +29,7 @@ func ResultToTargetGraph(ctx context.Context, result targethasher.Result) ([]ent
 
 	targets := make([]entity.OptimizedTarget, 0, len(result.TargetNames))
 
+	seenDeps := make(map[int32]struct{})
 	n := 0
 	for _, name := range result.TargetNames {
 		t, ok := result.Targets[name]
@@ -42,11 +43,23 @@ func ResultToTargetGraph(ctx context.Context, result targethasher.Result) ([]ent
 		}
 		n++
 
+		// Bazel query can list the same rule input twice (aspect-added deps
+		// and the rule's own deps are joined without an overlap check).
+		// Direct dependencies are a set, so drop repeats here, keeping the
+		// first-seen order. t.Deps itself is left untouched because target
+		// hashes are computed over it as-is.
+		clear(seenDeps)
 		depIDs := make([]int32, 0, len(t.Deps))
 		for _, depName := range t.Deps {
-			if depID, ok := targetNamesMapping[depName]; ok {
-				depIDs = append(depIDs, depID)
+			depID, ok := targetNamesMapping[depName]
+			if !ok {
+				continue
 			}
+			if _, dup := seenDeps[depID]; dup {
+				continue
+			}
+			seenDeps[depID] = struct{}{}
+			depIDs = append(depIDs, depID)
 		}
 
 		idt := entity.OptimizedTarget{
