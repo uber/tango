@@ -17,6 +17,7 @@ package changeanalyzer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"testing"
 
@@ -36,6 +37,26 @@ func newAnalyzer(t *testing.T, g git.Interface) Analyzer {
 	})
 	require.NoError(t, err)
 	return a
+}
+
+func TestChangeComplexity_String(t *testing.T) {
+	tests := []struct {
+		complexity ChangeComplexity
+		want       string
+	}{
+		{UnknownComplexity, "UnknownComplexity"},
+		{NoChange, "NoChange"},
+		{RegularFilesModificationOnly, "RegularFilesModificationOnly"},
+		{ReparsePackagesNeeded, "ReparsePackagesNeeded"},
+		{FullCalculationRequired, "FullCalculationRequired"},
+		{ChangeComplexity(99), "ChangeComplexity(99)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.complexity.String())
+			assert.Equal(t, tt.want, fmt.Sprintf("%v", tt.complexity))
+		})
+	}
 }
 
 func TestGetFileCategory(t *testing.T) {
