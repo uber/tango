@@ -2,6 +2,7 @@ package mapper
 
 import (
 	"context"
+	"encoding/hex"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,4 +114,35 @@ func TestResultToGraphChunks(t *testing.T) {
 		}
 		assert.Equal(t, hashes, got)
 	})
+}
+
+func TestResultToTargetGraph_DuplicateDeps(t *testing.T) {
+	t.Parallel()
+
+	hashA := []byte{0xaa, 0x01}
+	result := targethasher.Result{
+		TargetNames: []string{"//a:a", "//b:b", "//c:c"},
+		Targets: map[string]*targethasher.Target{
+			// Bazel query can repeat a rule input when it joins aspect-added
+			// deps with the rule's own deps.
+			"//a:a": {Hash: hashA, RuleType: "android_library", Deps: []string{"//c:c", "//b:b", "//c:c", "//b:b"}},
+			"//b:b": {Hash: []byte{0x02}, RuleType: "android_library"},
+			"//c:c": {Hash: []byte{0x03}, RuleType: "android_library"},
+		},
+	}
+
+	targets, meta, err := ResultToTargetGraph(t.Context(), result)
+	require.NoError(t, err)
+	require.Len(t, targets, 3)
+
+	a := targets[0]
+	require.Equal(t, "//a:a", meta.TargetIDMapping[a.ID])
+
+	var depNames []string
+	for _, id := range a.DirectDependencies {
+		depNames = append(depNames, meta.TargetIDMapping[id])
+	}
+	assert.Equal(t, []string{"//c:c", "//b:b"}, depNames, "repeats dropped, first-seen order kept")
+	assert.Equal(t, hex.EncodeToString(hashA), a.Hash, "hash passes through unchanged")
+	assert.Equal(t, []string{"//c:c", "//b:b", "//c:c", "//b:b"}, result.Targets["//a:a"].Deps, "input deps not mutated")
 }
