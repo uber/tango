@@ -209,11 +209,12 @@ func TestFromProtoWithDoubledPackageLabel(t *testing.T) {
 	assert.NotNil(t, result.Targets["//pkg:app"].Hash)
 }
 
-func TestFromProtoRepeatedRuleInputKeepsHash(t *testing.T) {
+func TestFromProtoRepeatedRuleInputHashesDependencyOnce(t *testing.T) {
 	// Bazel query can list a rule input twice when it joins aspect-added deps
-	// with the rule's own deps. The hash must keep folding in the dependency
-	// hash once per entry; collapsing the repeat would change existing target
-	// hashes. De-duplication for output happens in the mapper instead.
+	// with the rule's own deps. The repeat is not a distinct dependency: Deps
+	// keeps one copy and the hash folds the dependency's hash in once. The
+	// incremental graph stores deps as a set, so hashing a repeat twice here
+	// would make the two paths disagree.
 	qr := &buildpb.QueryResult{
 		Target: []*buildpb.Target{
 			{
@@ -221,13 +222,20 @@ func TestFromProtoRepeatedRuleInputKeepsHash(t *testing.T) {
 				Rule: &buildpb.Rule{
 					Name:      StringPtr("//pkg:app"),
 					RuleClass: StringPtr("android_library"),
-					RuleInput: []string{"//pkg:lib", "//pkg:lib"},
+					RuleInput: []string{"//pkg:lib", "//pkg:other", "//pkg:lib"},
 				},
 			},
 			{
 				Type: buildpb.Target_RULE.Enum(),
 				Rule: &buildpb.Rule{
 					Name:      StringPtr("//pkg:lib"),
+					RuleClass: StringPtr("android_library"),
+				},
+			},
+			{
+				Type: buildpb.Target_RULE.Enum(),
+				Rule: &buildpb.Rule{
+					Name:      StringPtr("//pkg:other"),
 					RuleClass: StringPtr("android_library"),
 				},
 			},
@@ -238,13 +246,12 @@ func TestFromProtoRepeatedRuleInputKeepsHash(t *testing.T) {
 	require.NoError(t, err)
 
 	app := result.Targets["//pkg:app"]
-	lib := result.Targets["//pkg:lib"]
-	assert.Equal(t, []string{"//pkg:lib", "//pkg:lib"}, app.Deps)
+	assert.Equal(t, []string{"//pkg:lib", "//pkg:other"}, app.Deps)
 
 	h := newHash()
 	h.Write(app.HashWithoutDeps)
-	h.Write(lib.Hash)
-	h.Write(lib.Hash)
+	h.Write(result.Targets["//pkg:lib"].Hash)
+	h.Write(result.Targets["//pkg:other"].Hash)
 	assert.Equal(t, h.Sum(nil), app.Hash)
 }
 
