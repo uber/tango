@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/yarpc/yarpcerrors"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -78,6 +79,16 @@ func TestGetErrorCode(t *testing.T) {
 			name: "wrapped context.Canceled",
 			err:  fmt.Errorf("read: %w", context.Canceled),
 			want: ErrorCancelled,
+		},
+		{
+			name: "wrapped yarpc Cancelled status",
+			err:  fmt.Errorf("send response: %w", yarpcerrors.CancelledErrorf("context canceled")),
+			want: ErrorCancelled,
+		},
+		{
+			name: "wrapped yarpc Unavailable status",
+			err:  fmt.Errorf("send response: %w", yarpcerrors.UnavailableErrorf("connection refused")),
+			want: ErrorInfra,
 		},
 		{
 			name: "TangoError without cancellation",
