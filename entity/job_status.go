@@ -48,6 +48,12 @@ type JobStatus struct {
 	RepositoryID string
 	// ResultKey is the storage key of the result. Set only when State is COMPLETED.
 	ResultKey string
+	// StartedAt is the time of the first submit of the job. A restart of a stale
+	// job keeps it for up to the job timeout.
+	StartedAt time.Time
+	// ChangedTargetsRequest is the request of a changed-targets job, and nil for
+	// a target-graph job.
+	ChangedTargetsRequest *GetChangedTargetsRequest
 }
 
 // Err returns ErrorMessage as an error classified by ErrorCode.

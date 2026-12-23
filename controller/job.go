@@ -38,8 +38,9 @@ func (c *controller) isJobStale(status entity.JobStatus) bool {
 	return status.State == entity.JobStateRunning && time.Since(status.LastUpdated) > 3*c.jobHeartbeatInterval
 }
 
-func (c *controller) submitJob(ctx context.Context, op, token, key, repositoryID string, bypassCache bool, compute func(context.Context, *zap.Logger) (string, error)) (string, entity.JobStatus, error) {
+func (c *controller) submitJob(ctx context.Context, op, token, key, repositoryID string, changedTargetsRequest *entity.GetChangedTargetsRequest, bypassCache bool, compute func(context.Context, *zap.Logger) (string, error)) (string, entity.JobStatus, error) {
 	logger := c.logger.With(zap.String("repository", repositoryID), zap.String("job_token", token))
+	startedAt := time.Now()
 	status, err := c.jobStorage.Get(ctx, key)
 	switch {
 	case storage.IsNotFound(err):
@@ -48,6 +49,10 @@ func (c *controller) submitJob(ctx context.Context, op, token, key, repositoryID
 	case status.State == entity.JobStateRunning && !c.isJobStale(status):
 		logger.Info("Job already active")
 		return token, status, nil
+	case status.State == entity.JobStateRunning && time.Since(status.StartedAt) < c.jobTimeout:
+		// The clients of a stale job may have waited since its first submit. After
+		// the job timeout none of them still wait.
+		startedAt = status.StartedAt
 	case status.State == entity.JobStateCompleted && !bypassCache:
 		exists, err := c.storage.Exists(ctx, status.ResultKey)
 		if err != nil {
@@ -59,7 +64,12 @@ func (c *controller) submitJob(ctx context.Context, op, token, key, repositoryID
 		}
 	}
 
-	runningStatus := entity.JobStatus{State: entity.JobStateRunning, RepositoryID: repositoryID}
+	runningStatus := entity.JobStatus{
+		State:                 entity.JobStateRunning,
+		RepositoryID:          repositoryID,
+		StartedAt:             startedAt,
+		ChangedTargetsRequest: changedTargetsRequest,
+	}
 	if err := c.setJobStatus(ctx, key, runningStatus); err != nil {
 		return "", entity.JobStatus{}, fmt.Errorf("write job status: %w", err)
 	}
@@ -92,27 +102,27 @@ func (c *controller) runJob(logger *zap.Logger, op, key string, runningStatus en
 				logger.Warn("Failed to renew job status", zap.Error(err))
 			}
 		case o := <-done:
-			c.finishJob(ctx, logger, op, key, runningStatus.RepositoryID, start, o)
+			c.finishJob(ctx, logger, op, key, runningStatus, start, o)
 			return
 		case <-ctx.Done():
-			c.finishJob(ctx, logger, op, key, runningStatus.RepositoryID, start, jobOutcome{err: context.Cause(ctx)})
+			c.finishJob(ctx, logger, op, key, runningStatus, start, jobOutcome{err: context.Cause(ctx)})
 			return
 		}
 	}
 }
 
-func (c *controller) finishJob(ctx context.Context, logger *zap.Logger, op, key, repositoryID string, start time.Time, o jobOutcome) {
-	c.emitter.Tagged(map[string]string{metrics.TagRepo: repositoryID}).
+func (c *controller) finishJob(ctx context.Context, logger *zap.Logger, op, key string, runningStatus entity.JobStatus, start time.Time, o jobOutcome) {
+	c.emitter.Tagged(map[string]string{metrics.TagRepo: runningStatus.RepositoryID}).
 		DurationHistogram(op, "duration", metrics.SlowDurationBuckets).
 		RecordDuration(time.Since(start))
-	final := entity.JobStatus{State: entity.JobStateCompleted, RepositoryID: repositoryID, ResultKey: o.resultKey}
+	final := runningStatus
 	if o.err != nil {
-		final = entity.JobStatus{
-			State:        entity.JobStateFailed,
-			ErrorCode:    tangoerrors.GetErrorCode(o.err),
-			ErrorMessage: o.err.Error(),
-			RepositoryID: repositoryID,
-		}
+		final.State = entity.JobStateFailed
+		final.ErrorCode = tangoerrors.GetErrorCode(o.err)
+		final.ErrorMessage = o.err.Error()
+	} else {
+		final.State = entity.JobStateCompleted
+		final.ResultKey = o.resultKey
 	}
 	if err := c.setJobStatus(context.WithoutCancel(ctx), key, final); err != nil {
 		logger.Warn("Failed to write final job status", zap.Stringer("state", final.State), zap.Error(err))

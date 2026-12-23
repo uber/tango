@@ -125,6 +125,12 @@ type JobStatus struct {
 	RepositoryID string
 	// ResultKey is the storage key of the result. Set only when COMPLETED.
 	ResultKey string
+	// StartedAt is the time of the first submit of the job. A restart of a stale
+	// job keeps it for up to the job timeout.
+	StartedAt time.Time
+	// ChangedTargetsRequest is the request of a changed-targets job, and nil for
+	// a target-graph job.
+	ChangedTargetsRequest *GetChangedTargetsRequest
 }
 ```
 
@@ -141,20 +147,21 @@ func submit(request):
     return token, status
   if found and status is COMPLETED and not request.bypass_cache and exists(status.result key):
     return token, status
-  writeJobStatus(token, RUNNING)
+  startedAt = status.startedAt if status is stale and startedAt is within the job timeout, else now
+  writeJobStatus(token, RUNNING, startedAt, request)
   go runJob(token, request, job timeout)
   return token, RUNNING
 
 func runJob(token, request, timeout):
   go compute(request) and send the result key and the error to the channel done
   loop:
-    every interval:    writeJobStatus(token, RUNNING)
+    every interval:    writeJobStatus(token, RUNNING, startedAt, request)
     on done:           stop the loop
     on timeout:        err = timeout error, stop the loop
   if err:
-    writeJobStatus(token, FAILED, err)
+    writeJobStatus(token, FAILED, startedAt, request, err)
   else:
-    writeJobStatus(token, COMPLETED, result key)
+    writeJobStatus(token, COMPLETED, startedAt, request, result key)
 
 func computeTargetGraph(request):
   getGraph(request)  # reads the graph cache unless bypass_cache, else computes and writes it
@@ -207,6 +214,8 @@ Each job is one record. `core/cachekey` builds the key.
 For a target-graph job, poll gets the graph format from `ResultKey`: a TGB key has the `-tgb` suffix.
 
 The record has no TTL in the interface. A reader treats a `RUNNING` record as stale when `LastUpdated` is more than 3 heartbeat intervals old. Submit treats a stale record as no job. Poll returns an error for it. `COMPLETED` and `FAILED` records do not expire, so the store must limit their number, for example with LRU eviction.
+
+The record of a changed-targets job also holds the request and the time of the first submit. A poll has only the token, so a service that embeds Tango can use these fields to serve another result when a job runs too long. A restart of a stale job keeps the first submit time while that time is within the job timeout, because its clients may have waited since then. A new job after a `COMPLETED` or `FAILED` record gets its own submit time.
 
 The ideal store for job status has these characteristics:
 
