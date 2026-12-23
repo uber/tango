@@ -245,6 +245,13 @@ func toTarget(t *buildpb.Target) (*Target, error) {
 		deps := slices.DeleteFunc(slices.Clone(t.Rule.GetRuleInput()), isDoubledPackageLabel)
 		// sorting dependencies of rules, just like we do when calculating hashes for these rules.
 		sort.Strings(deps)
+		// Bazel query can list a rule input more than once (it joins aspect-added
+		// deps with the rule's own deps and only removes repeats within each
+		// group). A repeat is not a distinct dependency, and the incremental
+		// graph stores deps as a set, so keep one copy: otherwise this path folds
+		// the dep hash in once per entry and the incremental path folds it in
+		// once, and the two disagree on the hash of every affected target.
+		deps = slices.Compact(deps)
 		h := newHash()
 		// TODO: remove this and handle external targets in the same way as internal targets
 		if strings.HasPrefix(targetName, externalWorkspaceRulePrefix) {

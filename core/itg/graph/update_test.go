@@ -450,3 +450,50 @@ func TestExcludedTargetsGetEmptyHash(t *testing.T) {
 		assert.Empty(t, got)
 	})
 }
+
+// TestComputeHashesMatchesFullQueryWithRepeatedRuleInputs guards parity between
+// the full query and the incremental path when Bazel lists a label more than
+// once in a rule's rule_input. The incremental graph stores deps as a set, so
+// the full query must not fold a repeated dep's hash in more than once.
+func TestComputeHashesMatchesFullQueryWithRepeatedRuleInputs(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(s string) *string { return &s }
+	qr := &buildpb.QueryResult{Target: []*buildpb.Target{
+		{
+			Type: buildpb.Target_RULE.Enum(),
+			Rule: &buildpb.Rule{
+				Name:      ptr("//pkg:app"),
+				RuleClass: ptr("android_binary"),
+				RuleInput: []string{"//pkg:lib", "//pkg:other", "//pkg:lib", "//pkg:lib"},
+			},
+		},
+		{
+			Type: buildpb.Target_RULE.Enum(),
+			Rule: &buildpb.Rule{Name: ptr("//pkg:lib"), RuleClass: ptr("go_library")},
+		},
+		{
+			Type: buildpb.Target_RULE.Enum(),
+			Rule: &buildpb.Rule{Name: ptr("//pkg:other"), RuleClass: ptr("go_library")},
+		},
+	}}
+
+	full, err := targethasher.FromProto(context.Background(), qr, t.TempDir(), targethasher.HashConfig{})
+	require.NoError(t, err)
+
+	// Rebuild the targets as the incremental path sees them: dep hashes are not
+	// carried over and are recomputed from the dep set.
+	targets := make(map[string]*targethasher.Target, len(full.Targets))
+	for name, target := range full.Targets {
+		c := *target
+		c.Hash = nil
+		targets[name] = &c
+	}
+	g := OptimizeGraph(targets)
+
+	for name, want := range full.Targets {
+		got, err := g.computeHashes(context.Background(), g.TargetNameToID[name], nil)
+		require.NoError(t, err)
+		assert.Equal(t, want.Hash, got, "hash of %s differs between the full query and the incremental graph", name)
+	}
+}
