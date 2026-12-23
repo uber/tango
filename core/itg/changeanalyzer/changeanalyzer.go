@@ -42,6 +42,25 @@ const (
 	FullCalculationRequired
 )
 
+// String returns the constant's name, so logs and errors say
+// "UnknownComplexity" instead of a bare integer.
+func (c ChangeComplexity) String() string {
+	switch c {
+	case UnknownComplexity:
+		return "UnknownComplexity"
+	case NoChange:
+		return "NoChange"
+	case RegularFilesModificationOnly:
+		return "RegularFilesModificationOnly"
+	case ReparsePackagesNeeded:
+		return "ReparsePackagesNeeded"
+	case FullCalculationRequired:
+		return "FullCalculationRequired"
+	default:
+		return fmt.Sprintf("ChangeComplexity(%d)", int(c))
+	}
+}
+
 // FileCategory represents the type of file.
 type FileCategory int
 
