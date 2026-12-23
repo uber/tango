@@ -77,8 +77,9 @@ func TestSubmitChangedTargetsJob(t *testing.T) {
 				require.NoError(t, c.jobStorage.Put(t.Context(), firstGraphKey, *tc.graphStatus))
 			}
 
-			token, _, err := c.SubmitChangedTargetsJob(t.Context(), request, repo)
+			token, status, err := c.SubmitChangedTargetsJob(t.Context(), request, repo)
 			require.NoError(t, err)
+			assert.Equal(t, &request, status.ChangedTargetsRequest)
 
 			got := waitForJobState(t, c, cachekey.GetChangedTargetsJobPath(token), tc.wantState)
 			assert.Equal(t, tc.wantCode, got.ErrorCode)
