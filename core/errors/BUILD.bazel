@@ -5,7 +5,10 @@ go_library(
     srcs = ["errors.go"],
     importpath = "github.com/uber/tango/core/errors",
     visibility = ["//visibility:public"],
-    deps = ["@org_uber_go_zap//:zap"],
+    deps = [
+        "@org_uber_go_yarpc//yarpcerrors",
+        "@org_uber_go_zap//:zap",
+    ],
 )
 
 go_test(
@@ -15,6 +18,7 @@ go_test(
     deps = [
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@org_uber_go_yarpc//yarpcerrors",
         "@org_uber_go_zap//zapcore",
     ],
 )
